@@ -1,0 +1,6 @@
+{
+  "redirects": [
+    { "source": "/nuova-shop", "destination": "/links", "permanent": true },
+    { "source": "/nuova-shop/", "destination": "/links", "permanent": true }
+  ]
+}

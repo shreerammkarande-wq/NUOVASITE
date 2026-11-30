@@ -2,5 +2,9 @@
   "redirects": [
     { "source": "/nuova-shop", "destination": "/links", "permanent": true },
     { "source": "/nuova-shop/", "destination": "/links", "permanent": true }
+  ],
+  "rewrites": [
+    { "source": "/links", "destination": "/links.html" },
+    { "source": "/links/", "destination": "/links.html" }
   ]
 }

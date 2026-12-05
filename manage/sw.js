@@ -2,7 +2,7 @@
    Service worker. Bump CACHE whenever you change index.html so both
    phones pick up the new version instead of the cached one. */
 
-const CACHE = 'sjmonitor-v41';
+const CACHE = 'sjmonitor-v42';
 
 const SHELL = [
   './',

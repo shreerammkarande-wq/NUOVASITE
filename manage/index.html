@@ -1176,7 +1176,7 @@
   <script>
     /* Shown beside the title so you can see at a glance which build a
        phone is running. Must be bumped together with CACHE in sw.js. */
-    const APP_VERSION = 'v41';
+    const APP_VERSION = 'v42';
 
     /* The account customers pay into. Taken from the PNB QR, so what the
        customer's app shows as the payee name matches the account. */
@@ -1277,20 +1277,76 @@
 
     const inr2 = n => Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+    /* Make the parts add to the total exactly.
+
+       splitInclusive foots for ONE figure. Add several independently
+       rounded splits together — several items, or items plus a delivery
+       charge — and the sum can land a paisa off the total, which is an
+       invoice somebody queries. The residue goes onto the taxable value,
+       the largest component, where a paisa cannot distort the tax. */
+    function footTax(t) {
+      const r2 = x => Math.round(x * 100) / 100;
+
+      /* Two separate reconciliations, and the second is easy to forget.
+
+         First the totals: taxable + CGST + SGST must equal the amount the
+         customer is asked to pay. The residue goes onto the taxable
+         value, the largest component, where a paisa cannot distort tax.
+
+         Then the rate-wise lines, which are rounded independently of the
+         totals and so can drift from them on their own — a bill whose
+         CGST @ 2.5% line does not add up to the CGST above it. */
+      const residue = r2(t.total - (t.taxable + t.cgst + t.sgst));
+      if (residue !== 0) t.taxable = r2(t.taxable + residue);
+
+      if (!t.byRate || !t.byRate.length) return t;
+      const big = t.byRate.slice().sort((a, b) => b.taxable - a.taxable)[0];
+      ['taxable', 'cgst', 'sgst'].forEach(k => {
+        const sum = r2(t.byRate.reduce((a, x) => a + x[k], 0));
+        const d = r2(t[k] - sum);
+        if (d !== 0) big[k] = r2(big[k] + d);
+      });
+      return t;
+    }
+
     /* The invoice's own total is the authority — an order may carry a
        rounded or negotiated figure that is not exactly qty x rate. When it
        differs from the sum of the lines, the split is scaled to it so the
        tax lines always add up to the amount the customer is asked to pay. */
     function invoiceTaxFor(order, items) {
       const t = invoiceTax(items);
+
+      /* Delivery, packing and labour billed with the goods are part of
+         the same supply, so they carry the goods' rate rather than a rate
+         of their own. Where a bill mixes rates the charge follows the
+         highest one present — the oil, not the nil-rated cake, which is
+         the conservative reading and the one that does not understate
+         what is collected. */
+      const extra = Math.round(Number(order && order.extraCharges || 0) * 100) / 100;
+      if (extra > 0) {
+        const pct = t.byRate.length ? Math.max.apply(null, t.byRate.map(b => b.pct)) : GST_OIL;
+        const sp = splitInclusive(extra, pct);
+        let bucket = t.byRate.find(b => b.pct === pct);
+        if (!bucket) { bucket = { pct: pct, taxable: 0, cgst: 0, sgst: 0 }; t.byRate.push(bucket); }
+        const r2 = x => Math.round(x * 100) / 100;
+        bucket.taxable = r2(bucket.taxable + sp.taxable);
+        bucket.cgst    = r2(bucket.cgst + sp.cgst);
+        bucket.sgst    = r2(bucket.sgst + sp.sgst);
+        t.taxable = r2(t.taxable + sp.taxable);
+        t.cgst    = r2(t.cgst + sp.cgst);
+        t.sgst    = r2(t.sgst + sp.sgst);
+        t.total   = r2(t.total + extra);
+        t.byRate.sort((a, b) => b.pct - a.pct);
+      }
+
       const stated = Math.round(Number(order && order.totalAmount || 0) * 100) / 100;
-      if (!(stated > 0) || Math.abs(stated - t.total) < 0.5) return t;
+      if (!(stated > 0) || Math.abs(stated - t.total) < 0.5) return footTax(t);
       const k = stated / (t.total || 1);
       const r2 = x => Math.round(x * k * 100) / 100;
-      return {
+      return footTax({
         taxable: r2(t.taxable), cgst: r2(t.cgst), sgst: r2(t.sgst), total: stated,
         byRate: t.byRate.map(b => ({ pct: b.pct, taxable: r2(b.taxable), cgst: r2(b.cgst), sgst: r2(b.sgst) }))
-      };
+      });
     }
 
     /* ── Buying: GST on top of the vendor's rate ──────────────────────
@@ -3249,15 +3305,15 @@ const CATALOG_RATES = {
               <div>
                 <div class="flex items-center gap-3">
                   <span class="nuova-mark" role="img" aria-label="Nuova" style="height:44px;width:129px"></span>
-                  <h2 class="text-sm sm:text-base font-black tracking-tight text-gray-950 uppercase leading-tight">Shri Jagdamba Industry</h2>
+                  <h2 class="text-xs sm:text-sm font-black tracking-tight text-gray-950 uppercase leading-tight">Shri Jagdamba Industry</h2>
                 </div>
                 <!-- The tagline sits under both the mark and the name, on its
                      own line, rather than wrapping to three lines beside the
                      logo on a narrow phone. -->
                 <p class="text-[7px] sm:text-[8px] font-extrabold text-[#C0392B] tracking-wide mt-1 whitespace-nowrap">100% PURE &amp; UNREFINED COLD PRESSED EDIBLE OILS</p>
                 <p class="text-[9px] sm:text-[10px] text-gray-600 mt-2 leading-tight">
-                  Sr. No. 23, More Park, Uruli Devachi, Pune, Maharashtra - 412308<br/>
-                  Contact: +91 9763728630 / 7350071696 | Email: sjagdambaind@gmail.com
+                  Sr. No. 23, More Park, Uruli Devachi, Pune - 412308<br/>
+                  Contact: +91 9763728630 / 9540413330 | Email: sjagdambaind@gmail.com
                 </p>
               </div>
               <div class="text-right whitespace-nowrap">
@@ -3305,6 +3361,11 @@ const CATALOG_RATES = {
                 `).join('')}
               </tbody>
               <tfoot class="bg-gray-50 font-bold border-t-2 border-gray-300">
+                ${Number(order.extraCharges || 0) > 0 ? `
+                  <tr class="text-gray-800">
+                    <td colspan="4" class="px-2 sm:px-2.5 pt-2 pb-0.5 text-right text-[10px] sm:text-[11px] font-bold">${jsAttr(order.extraNote || 'Other charges')}:</td>
+                    <td class="px-2 sm:px-2.5 pt-2 pb-0.5 text-right text-[10px] sm:text-[11px] font-bold">₹${inr2(order.extraCharges)}</td>
+                  </tr>` : ''}
                 <tr class="text-gray-700">
                   <td colspan="4" class="px-2 sm:px-2.5 pt-2 pb-0.5 text-right uppercase text-[9px] sm:text-[10px] font-extrabold">Taxable Value:</td>
                   <td class="px-2 sm:px-2.5 pt-2 pb-0.5 text-right text-[10px] sm:text-[11px] font-bold">₹${inr2(tax.taxable)}</td>
@@ -3325,9 +3386,6 @@ const CATALOG_RATES = {
                 <tr class="border-t border-gray-300">
                   <td colspan="4" class="p-2 sm:p-2.5 text-right uppercase text-[10px] sm:text-[11px]">Total Invoice Value:</td>
                   <td class="p-2 sm:p-2.5 text-right text-xs sm:text-sm font-black text-[#C0392B]">₹${totalAmt.toLocaleString('en-IN')}</td>
-                </tr>
-                <tr>
-                  <td colspan="5" class="px-2 sm:px-2.5 pb-2 text-right text-[8.5px] font-medium text-gray-500">All prices are inclusive of GST.</td>
                 </tr>
               </tfoot>
             </table>
@@ -3573,7 +3631,11 @@ const CATALOG_RATES = {
         ).join('') +
         (waTax.byRate.some(b => b.pct === 0) ? `_Nil-rated items included (oil cake — cattle feed)_\n` : '');
 
-      const msg = `🧾 *TAX INVOICE — SHRI JAGDAMBA INDUSTRY*\n_100% Pure & Unrefined Cold Pressed Edible Oils_\n━━━━━━━━━━━━━━━━━━━━\n*Invoice No:* #${invoiceNum}\n*Date:* ${order.date || ''}\n*Customer:* ${order.customer || 'Buyer'}\n${order.city ? `*Delivery Area:* ${order.city}\n` : ''}${phone ? `*Mobile:* ${phone}\n` : ''}━━━━━━━━━━━━━━━━━━━━\n*ITEMS ORDERED:*\n${itemLines}\n\n━━━━━━━━━━━━━━━━━━━━\n${taxLines}*TOTAL INVOICE VALUE: ₹${totalAmt.toLocaleString('en-IN')}*\n_All prices are inclusive of GST._\n*Delivery Status:* ${order.delivered ? '✅ Delivered' : '⏳ Pending Delivery'}\n\n━━━━━━━━━━━━━━━━━━━━\n💳 *PAY VIA UPI (Scan / Click Link):*\n• UPI ID: \`${SJI_UPI_VPA}\`\n• Merchant: *SHRI JAGDAMBA INDUSTRY*\n• UPI Pay Link: ${upiUri}\n\n━━━━━━━━━━━━━━━━━━━━\n_Thank you for choosing Nuova Cold Pressed Oils!_\n📞 Contact: +91 9763728630 / 7350071696\n📍 Uruli Devachi, Pune - 412308`;
+      const extraLine = Number(order.extraCharges || 0) > 0
+        ? `\n*${order.extraNote || 'Other charges'}: ₹${inr2(order.extraCharges)}*\n`
+        : '';
+
+      const msg = `🧾 *TAX INVOICE — SHRI JAGDAMBA INDUSTRY*\n_100% Pure & Unrefined Cold Pressed Edible Oils_\n━━━━━━━━━━━━━━━━━━━━\n*Invoice No:* #${invoiceNum}\n*Date:* ${order.date || ''}\n*Customer:* ${order.customer || 'Buyer'}\n${order.city ? `*Delivery Area:* ${order.city}\n` : ''}${phone ? `*Mobile:* ${phone}\n` : ''}━━━━━━━━━━━━━━━━━━━━\n*ITEMS ORDERED:*\n${itemLines}\n\n━━━━━━━━━━━━━━━━━━━━${extraLine}\n${taxLines}*TOTAL INVOICE VALUE: ₹${totalAmt.toLocaleString('en-IN')}*\n*Delivery Status:* ${order.delivered ? '✅ Delivered' : '⏳ Pending Delivery'}\n\n━━━━━━━━━━━━━━━━━━━━\n💳 *PAY VIA UPI (Scan / Click Link):*\n• UPI ID: \`${SJI_UPI_VPA}\`\n• Merchant: *SHRI JAGDAMBA INDUSTRY*\n• UPI Pay Link: ${upiUri}\n\n━━━━━━━━━━━━━━━━━━━━\n_Thank you for choosing Nuova Cold Pressed Oils!_\n📞 Contact: +91 9763728630 / 9540413330\n📍 Uruli Devachi, Pune - 412308`;
 
       // Clean phone number (extract digits)
       let cleanPhone = String(phone || '').replace(/\D/g, '');
@@ -3846,8 +3908,8 @@ const CATALOG_RATES = {
       doc.setFont("helvetica", "normal");
       doc.setFontSize(8);
       doc.setTextColor(100, 100, 100);
-      doc.text("Sr. No. 23, More Park, Uruli Devachi, Pune, Maharashtra - 412308", 14, 35);
-      doc.text("Contact: +91 9763728630 / 7350071696 | Email: sjagdambaind@gmail.com", 14, 39);
+      doc.text("Sr. No. 23, More Park, Uruli Devachi, Pune - 412308", 14, 35);
+      doc.text("Contact: +91 9763728630 / 9540413330 | Email: sjagdambaind@gmail.com", 14, 39);
 
       // Invoice Badge
       doc.setFillColor(26, 26, 26);
@@ -3892,6 +3954,14 @@ const CATALOG_RATES = {
          these lines break the total down rather than adding to it. */
       const pdfTax = invoiceTaxFor(order, items);
       let taxY = tableEndY + 5;
+      if (Number(order.extraCharges || 0) > 0) {
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(8);
+        doc.setTextColor(40, 40, 40);
+        doc.text(String(order.extraNote || 'Other charges') + ':', 160, taxY, { align: 'right' });
+        doc.text('Rs. ' + inr2(order.extraCharges), 192, taxY, { align: 'right' });
+        taxY += 5;
+      }
       doc.setFont("helvetica", "normal");
       doc.setFontSize(7.5);
       doc.setTextColor(90, 90, 90);
@@ -3925,10 +3995,6 @@ const CATALOG_RATES = {
       doc.text("TOTAL INVOICE VALUE:", 123, finalY + 6.5);
       doc.setFontSize(11);
       doc.text(`Rs. ${totalAmt.toLocaleString('en-IN')}`, 192, finalY + 6.5, { align: 'right' });
-      doc.setFont("helvetica", "normal");
-      doc.setFontSize(6.5);
-      doc.setTextColor(120, 120, 120);
-      doc.text("All prices are inclusive of GST.", 192, finalY + 13, { align: 'right' });
 
       // UPI Payment Section (with QR code when available)
       const payY = finalY + 16;
@@ -4128,7 +4194,11 @@ const CATALOG_RATES = {
         `• *${it.product}*: ${it.quantity} ${it.unit} @ ₹${Number(it.rate).toLocaleString('en-IN')} = *₹${(Number(it.quantity) * Number(it.rate)).toLocaleString('en-IN')}*`
       ).join('\n');
 
-      const caption = `🧾 *TAX INVOICE #${invoiceNum}*\n*SHRI JAGDAMBA INDUSTRY*\n_100% Pure & Unrefined Cold Pressed Edible Oils_\n━━━━━━━━━━━━━━━━━━━━\n*Customer:* ${order.customer || 'Buyer'}\n*Date:* ${order.date || ''}\n\n${itemLines}\n\n*TOTAL INVOICE VALUE: ₹${totalAmt.toLocaleString('en-IN')}*\n_All prices are inclusive of GST._\n━━━━━━━━━━━━━━━━━━━━\n💳 *Pay via UPI:* ${SJI_UPI_VPA}\n${upiUri}\n\n_Thank you for choosing Nuova Cold Pressed Oils!_\n📞 +91 9763728630 / 7350071696`;
+      const capExtra = Number(order.extraCharges || 0) > 0
+        ? `\n*${order.extraNote || 'Other charges'}: ₹${inr2(order.extraCharges)}*`
+        : '';
+
+      const caption = `🧾 *TAX INVOICE #${invoiceNum}*\n*SHRI JAGDAMBA INDUSTRY*\n_100% Pure & Unrefined Cold Pressed Edible Oils_\n━━━━━━━━━━━━━━━━━━━━\n*Customer:* ${order.customer || 'Buyer'}\n*Date:* ${order.date || ''}\n\n${itemLines}${capExtra}\n\n*TOTAL INVOICE VALUE: ₹${totalAmt.toLocaleString('en-IN')}*\n━━━━━━━━━━━━━━━━━━━━\n💳 *Pay via UPI:* ${SJI_UPI_VPA}\n${upiUri}\n\n_Thank you for choosing Nuova Cold Pressed Oils!_\n📞 +91 9763728630 / 9540413330`;
 
       return { order, invoiceNum, totalAmt, cleanPhone, caption };
     }
@@ -6611,6 +6681,30 @@ function getAllCustomerList() {
                 </div>
               </div>
 
+              <!-- Delivery, packing, hamali — charged to the buyer on top
+                   of the goods. Billed GST-inclusive like everything else,
+                   and taxed at the rate of the goods they are delivered
+                   with, which is what a composite supply means. -->
+              <div class="grid grid-cols-2 gap-2 bg-amber-50/60 p-2.5 rounded-xl border border-amber-100">
+                <div>
+                  <label class="text-[11px] font-bold text-gray-700 block mb-1">Other Charges (₹)</label>
+                  <input id="ord-extra" type="number" step="any" value="${editLogObj?.extraCharges || ''}"
+                         oninput="syncOrderTotal()" placeholder="e.g. 150"
+                         class="w-full p-2 text-xs rounded-xl border focus:outline-[#C0392B]" />
+                </div>
+                <div>
+                  <label class="text-[11px] font-bold text-gray-700 block mb-1">Charge For</label>
+                  <input id="ord-extra-note" type="text" list="ord-extra-list"
+                         value="${jsAttr(editLogObj?.extraNote || '')}" placeholder="Delivery / Packing / Labour"
+                         class="w-full p-2 text-xs rounded-xl border focus:outline-[#C0392B]" />
+                  <datalist id="ord-extra-list">
+                    ${['Delivery Charges','Packing Charges','Labour Charges','Transport','Loading & Unloading']
+                        .map(x => `<option value="${x}"></option>`).join('')}
+                  </datalist>
+                </div>
+                <p id="ord-extra-note-line" class="col-span-2 text-[9px] text-gray-500 leading-tight"></p>
+              </div>
+
               <div class="flex items-center gap-2 p-2 bg-rose-50/70 rounded-xl border border-rose-100">
                 <input id="ord-delivered-check" type="checkbox" ${isDelivered ? 'checked' : ''} class="w-4 h-4 text-[#C0392B] rounded border-gray-300" />
                 <label for="ord-delivered-check" class="text-xs font-bold text-gray-700">Mark as Delivered Immediately</label>
@@ -7463,6 +7557,24 @@ function getAllCustomerList() {
       });
     }
 
+    /* What the bill comes to, shown as the charge is typed so it can be
+       checked against what was quoted on the phone. */
+    function syncOrderTotal() {
+      const line = document.getElementById('ord-extra-note-line');
+      if (!line) return;
+      let goods = 0;
+      document.querySelectorAll('.order-row-item').forEach(row => {
+        const q = Number((row.querySelector('.ord-prod-qty') || {}).value || 0);
+        const r = Number((row.querySelector('.ord-prod-rate') || {}).value || 0);
+        if (q > 0) goods += q * r;
+      });
+      const extra = Number((document.getElementById('ord-extra') || {}).value || 0);
+      line.innerHTML = extra > 0
+        ? 'Goods \u20b9' + inr2(goods) + ' + charges \u20b9' + inr2(extra) +
+          ' = <b>\u20b9' + inr2(goods + extra) + '</b> on the bill.'
+        : (goods > 0 ? 'Bill total \u20b9' + inr2(goods) + '.' : '');
+    }
+
     async function saveOrder(e) {
       e.preventDefault();
       let cust = document.getElementById('ord-cust-select').value;
@@ -7546,6 +7658,13 @@ function getAllCustomerList() {
          later when someone queries a bill. */
       const cardUsed = hasSpecialRates(cust) ? String(cust).trim() : null;
 
+      /* Charges are part of what the buyer owes, so they belong inside
+         totalAmount — receivables, payments and the books all read that
+         one figure, and a charge left outside it would be billed on the
+         invoice and never chased. */
+      const extra = Math.round(Number((document.getElementById('ord-extra') || {}).value || 0) * 100) / 100;
+      const extraNote = ((document.getElementById('ord-extra-note') || {}).value || '').trim().slice(0, 80);
+
       saveEntry({
         type: 'order',
         customer: cust,
@@ -7556,7 +7675,9 @@ function getAllCustomerList() {
         delivered: isDelivered,
         deliveryDate: isDelivered ? document.getElementById('ord-date').value : null,
         items,
-        totalAmount: total,
+        extraCharges: extra > 0 ? extra : 0,
+        extraNote: extra > 0 ? (extraNote || 'Other charges') : '',
+        totalAmount: Math.round((total + (extra > 0 ? extra : 0)) * 100) / 100,
         date: document.getElementById('ord-date').value
       });
     }

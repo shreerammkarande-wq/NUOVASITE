@@ -1,5 +1,6 @@
 {
   "redirects": [
+    { "source": "/app", "destination": "/app/", "permanent": true },
     { "source": "/nuova-shop", "destination": "/links", "permanent": true },
     { "source": "/nuova-shop/", "destination": "/links", "permanent": true }
   ],

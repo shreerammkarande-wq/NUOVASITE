@@ -941,6 +941,23 @@
           </div>
         </div>
 
+        <!-- Two panes. The books are the default because they are what is
+             opened daily; the calculator is consulted when a mandi rate
+             moves, and loading it every time would only push the figures
+             further down the screen. -->
+        <div class="grid grid-cols-2 gap-1 p-1 bg-white rounded-2xl border border-rose-100 shadow-xl">
+          <button id="priv-pane-btn-accounts" onclick="switchPrivPane('accounts')"
+            class="py-2 rounded-xl text-[11px] font-black bg-[#C0392B] text-white">
+            <i class="fa-solid fa-scale-balanced mr-1"></i>Accounts
+          </button>
+          <button id="priv-pane-btn-calc" onclick="switchPrivPane('calc')"
+            class="py-2 rounded-xl text-[11px] font-black text-gray-600">
+            <i class="fa-solid fa-calculator mr-1"></i>Rate &amp; Profit
+          </button>
+        </div>
+
+        <div id="priv-accounts" class="space-y-4">
+
 
         <!-- The money figures, moved off the shared dashboard -->
         <div class="grid grid-cols-2 gap-3">
@@ -1132,6 +1149,12 @@
         </div>
       </div>
 
+        </div><!-- /priv-accounts -->
+
+        <!-- Rate & Profit Calculator — built from the SJI pricing sheet.
+             Drawn by renderRateCalc() when the pane is opened. -->
+        <div id="priv-calc" class="hidden space-y-4"></div>
+
       </div>
     </div>
 
@@ -1176,7 +1199,7 @@
   <script>
     /* Shown beside the title so you can see at a glance which build a
        phone is running. Must be bumped together with CACHE in sw.js. */
-    const APP_VERSION = 'v42';
+    const APP_VERSION = 'v43';
 
     /* The account customers pay into. Taken from the PNB QR, so what the
        customer's app shows as the payee name matches the account. */
@@ -4918,6 +4941,469 @@ function getAllCustomerList() {
       }
       if (desk) desk.classList.toggle('hidden', !owner);
       if (!owner) lockPrivate();
+    }
+
+    /* ══════════════ RATE & PROFIT CALCULATOR ══════════════════════════
+       A port of the SJI pricing sheet (SJI_spreadsheet.xlsx), four tables:
+
+         1  what one litre costs to make, from the price of the seed
+         2  retail rates: cost + a margin, rounded down to ₹5
+         3  wholesale rates: the same with a smaller margin
+         4  MRP: the retail litre × 1.75
+
+       Kept formula-for-formula with the sheet so the two never disagree,
+       and checked against the values the sheet itself computed. Three
+       places where the sheet was mended rather than copied, all of them
+       noted where they happen:
+
+         · "Labour + transport" had a row but was left out of the minimum
+           price. It is counted here. At its default of zero nothing moves.
+         · Walnut and Castor pointed at the wrong columns (Castor's litre
+           off Walnut's cost, a margin % off an empty cell). Each oil now
+           reads its own column.
+         · An oil with no seed price entered shows nothing rather than a
+           made-up rate — the sheet priced Walnut at ₹425 from ₹15 of cost.
+
+       Prices here are BEFORE GST, as in the sheet. The app bills them
+       +5%; the toggle shows that figure, rounded the same way the
+       catalogue was (310 → 326). */
+
+    /* The sheet's green cells, with its values as the defaults.
+       premium: the nut oils, priced off a fixed add-on for small packs
+       and sold without a 5 Ltr can. */
+    const RC_DEFAULTS = {
+      bottle: 12, label: 3, labour: 0,
+      oils: [
+        { id: 'groundnut', en: 'Groundnut Oil', mr: 'शेंगदाणा तेल', oil: 43, waste: 3, nut: 121, meal: 41, retail: 90,  whole: 50  },
+        { id: 'sunflower', en: 'Sunflower Oil', mr: 'सूर्यफूल तेल', oil: 45, waste: 3, nut: 135, meal: 18, retail: 90,  whole: 60  },
+        { id: 'safflower', en: 'Safflower Oil', mr: 'करडई तेल',     oil: 22, waste: 3, nut: 72,  meal: 18, retail: 115, whole: 85  },
+        { id: 'mustard',   en: 'Mustard Oil',   mr: 'मोहरीचे तेल',  oil: 30, waste: 3, nut: 79,  meal: 30, retail: 100, whole: 70  },
+        { id: 'coconut',   en: 'Coconut Oil',   mr: 'खोबरेल तेल',   oil: 50, waste: 3, nut: 230, meal: 0,  retail: 230, whole: 180 },
+        { id: 'sesame',    en: 'Sesame Oil',    mr: 'तीळाचे तेल',   oil: 42, waste: 3, nut: 145, meal: 35, retail: 130, whole: 80  },
+        { id: 'flaxseed',  en: 'Flaxseed Oil',  mr: 'जवसाचे तेल',   oil: 33, waste: 3, nut: 110, meal: 15, retail: 100, whole: 70  },
+        { id: 'almond',    en: 'Almond Oil',    mr: 'बदाम तेल',     oil: 35, waste: 3, nut: 750, meal: 30, retail: 410, whole: 315, premium: true },
+        { id: 'walnut',    en: 'Walnut Oil',    mr: 'अक्रोड तेल',   oil: 45, waste: 4, nut: null, meal: null, retail: 410, whole: null, premium: true },
+        { id: 'castor',    en: 'Castor Oil',    mr: 'एरंडेल तेल',   oil: 48, waste: 4, nut: null, meal: null, retail: 410, whole: null, premium: true }
+      ]
+    };
+
+    /* Excel's FLOOR(x, 5): down to the next multiple of five. The nudge
+       matters — 360 × 5 × 0.95 is 1709.9999999 in binary, which would
+       floor to 1705 where the sheet shows 1710. */
+    const rcFloor5 = x => Math.floor(x / 5 + 1e-7) * 5;
+    const rcNum = v => (v === null || v === undefined || v === '' || !isFinite(Number(v))) ? null : Number(v);
+
+    /* Table 1 — one kilo of seed through the press. */
+    function rcCost(o, st) {
+      const kg = 1;
+      const oilPct = rcNum(o.oil) || 0, waste = rcNum(o.waste) || 0;
+      const oilKg = oilPct / 100 * kg;
+      const oilLtr = oilKg / 0.91;                     // oil weighs 0.91 kg a litre
+      const mealKg = (100 - oilPct - waste) / 100 * kg;
+      const wasteKg = waste / 100 * kg;
+      const nut = rcNum(o.nut), meal = rcNum(o.meal) || 0;
+      if (nut === null || !(oilLtr > 0)) {
+        return { ready: false, oilKg, oilLtr, mealKg, wasteKg };
+      }
+      const seedCost = nut * kg;
+      const mealCredit = meal * mealKg;
+      const perLtr = (seedCost - mealCredit) / oilLtr;
+      const packing = (rcNum(st.bottle) || 0) + (rcNum(st.label) || 0) + (rcNum(st.labour) || 0);
+      return { ready: true, oilKg, oilLtr, mealKg, wasteKg, seedCost, mealCredit,
+               perLtr, min: perLtr + packing };
+    }
+
+    /* Tables 2 and 3 share their arithmetic; only the margin differs.
+       The premium oils take a fixed add-on for small packs in the retail
+       table, which is how the sheet wrote it. */
+    function rcRates(o, min, margin, kind) {
+      const m = rcNum(margin);
+      if (m === null || !(min > 0)) return null;
+      const l1 = rcFloor5(min + m);
+      let s200, s500, s5 = null;
+      if (o.premium && kind === 'retail') {
+        s200 = rcFloor5(min / 5 + (m - 260));
+        s500 = rcFloor5(min / 2 + (m - 135));
+      } else {
+        s200 = rcFloor5(l1 / 5 * 1.9);
+        s500 = rcFloor5(l1 / 2 * 1.1);
+        if (!o.premium) s5 = rcFloor5(l1 * 5 * 0.95);
+      }
+      return { s200, s500, l1, s5, pct: l1 > 0 ? (l1 - min) / l1 : 0, profit: l1 - min };
+    }
+
+    /* Table 4 — MRP. The litre is the retail litre × 1.75 and, as in the
+       sheet, is not rounded; every pack built from it is. */
+    function rcMrp(o, retail) {
+      if (!retail) return null;
+      const l1 = retail.l1 * 1.75;
+      const out = { s200: rcFloor5(l1 / 5 * 1.9), s500: rcFloor5(l1 / 2 * 1.1), l1: l1, s5: null, s15: null };
+      if (!o.premium) { out.s5 = rcFloor5(l1 * 5 * 0.95); out.s15 = rcFloor5(l1 * 15 * 0.9); }
+      return out;
+    }
+
+    function rcAll(st) {
+      return st.oils.map(o => {
+        const cost = rcCost(o, st);
+        const retail = cost.ready ? rcRates(o, cost.min, o.retail, 'retail') : null;
+        const whole  = cost.ready ? rcRates(o, cost.min, o.whole, 'whole') : null;
+        return { o, cost, retail, whole, mrp: rcMrp(o, retail) };
+      });
+    }
+
+    /* ── state: the sheet's values until someone changes one ───────── */
+    let rcState = null;
+    let rcSelected = 'groundnut';
+    let rcWithGst = false;
+    let rcSaveTimer = null;
+
+    function rcFresh() { return JSON.parse(JSON.stringify(RC_DEFAULTS)); }
+
+    /* Saved values are laid over the defaults rather than replacing them,
+       so an oil added to the sheet later still appears for someone whose
+       saved copy predates it. */
+    function rcMerge(saved) {
+      const st = rcFresh();
+      if (!saved || typeof saved !== 'object') return st;
+      ['bottle', 'label', 'labour'].forEach(k => { if (saved[k] !== undefined) st[k] = saved[k]; });
+      (saved.oils || []).forEach(so => {
+        const o = st.oils.find(x => x.id === so.id);
+        if (!o) return;
+        ['oil', 'waste', 'nut', 'meal', 'retail', 'whole'].forEach(k => {
+          if (so[k] !== undefined) o[k] = so[k];
+        });
+      });
+      return st;
+    }
+
+    function rcLoad() {
+      const remote = (typeof privateItems !== 'undefined' ? privateItems : [])
+        .find(i => i.id === 'rate_calc' && i.kind === 'rate_calc');
+      let saved = remote ? remote.state : null;
+      if (!saved) {
+        try { saved = JSON.parse(localStorage.getItem('sji_rate_calc_v1') || 'null'); } catch (e) { saved = null; }
+      }
+      rcState = rcMerge(saved);
+      if (remote && typeof remote.withGst === 'boolean') rcWithGst = remote.withGst;
+    }
+
+    /* Saved to the owners-only collection, so the calculator follows
+       Shreeram and Smita between phones. Debounced: one write when the
+       typing stops, not one per keystroke. */
+    function rcSave() {
+      try { localStorage.setItem('sji_rate_calc_v1', JSON.stringify(rcState)); } catch (e) {}
+      clearTimeout(rcSaveTimer);
+      rcSaveTimer = setTimeout(async () => {
+        const rec = { kind: 'rate_calc', state: rcState, withGst: rcWithGst };
+        const i = privateItems.findIndex(x => x.id === 'rate_calc');
+        if (i >= 0) privateItems[i] = Object.assign({ id: 'rate_calc' }, rec);
+        else privateItems.push(Object.assign({ id: 'rate_calc' }, rec));
+        if (db) {
+          try {
+            await db.collection('private').doc('rate_calc').set(Object.assign({}, rec, {
+              updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+            }));
+          } catch (e) { console.warn('Rate calculator save notice:', e); }
+        }
+      }, 800);
+    }
+
+    /* ── presentation ───────────────────────────────────────────────── */
+    const rcRs  = v => (v === null || v === undefined) ? '—' : '₹' + Number(v).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+    const rcRs2 = v => (v === null || v === undefined) ? '—' : '₹' + Number(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const rcPct = v => (v === null || v === undefined) ? '' : (v * 100).toFixed(1) + '%';
+    /* With GST: the same rule the catalogue was raised by — × 1.05,
+       nearest rupee, half up. */
+    const rcG   = v => (v === null || v === undefined) ? null : (rcWithGst ? Math.round(v * 1.05) : v);
+
+    function switchPrivPane(which) {
+      const acc = document.getElementById('priv-accounts');
+      const calc = document.getElementById('priv-calc');
+      if (!acc || !calc) return;
+      const isCalc = which === 'calc';
+      acc.classList.toggle('hidden', isCalc);
+      calc.classList.toggle('hidden', !isCalc);
+      const on = 'py-2 rounded-xl text-[11px] font-black bg-[#C0392B] text-white';
+      const off = 'py-2 rounded-xl text-[11px] font-black text-gray-600';
+      document.getElementById('priv-pane-btn-accounts').className = isCalc ? off : on;
+      document.getElementById('priv-pane-btn-calc').className = isCalc ? on : off;
+      if (isCalc) { rcLoad(); renderRateCalc(); }
+    }
+
+    function rcInput(id, value, onchange, extra) {
+      return '<input id="' + id + '" type="number" step="any" inputmode="decimal" value="' +
+        (value === null || value === undefined ? '' : value) + '" oninput="' + onchange + '" ' +
+        'class="w-full p-1.5 text-xs font-bold rounded-lg border-2 border-[#92D050] bg-[#F1F9E8] ' +
+        'focus:outline-none focus:border-[#5E9E1F] text-right ' + (extra || '') + '" />';
+    }
+
+    /* Built once per open, then only the figures change as you type.
+       Rebuilding the inputs on every keystroke would throw the cursor
+       out of the box and close the keyboard on a phone. */
+    function renderRateCalc() {
+      const box = document.getElementById('priv-calc');
+      if (!box) return;
+      if (!rcState) rcLoad();
+      const st = rcState;
+      const sel = st.oils.find(o => o.id === rcSelected) || st.oils[0];
+
+      const chips = st.oils.map(o =>
+        '<button onclick="rcPick(\'' + o.id + '\')" class="shrink-0 px-2.5 py-1.5 rounded-xl border text-left ' +
+          (o.id === sel.id ? 'bg-[#C0392B] border-[#C0392B] text-white' : 'bg-white border-gray-200 text-gray-800') + '">' +
+          '<span class="block text-[11px] font-black leading-tight">' + o.en.replace(' Oil', '') + '</span>' +
+          '<span class="block text-[9px] leading-tight ' + (o.id === sel.id ? 'text-rose-100' : 'text-gray-400') + '">' + o.mr + '</span>' +
+        '</button>').join('');
+
+      const field = (label, key, unit, scope) => {
+        const val = scope === 'shared' ? st[key] : sel[key];
+        const on = scope === 'shared' ? "rcSetShared('" + key + "', this.value)" : "rcSetOil('" + sel.id + "','" + key + "', this.value)";
+        return '<label class="block"><span class="text-[10px] font-bold text-gray-600 block mb-0.5">' + label +
+               (unit ? ' <span class="font-normal text-gray-400">(' + unit + ')</span>' : '') + '</span>' +
+               rcInput('rc-' + key, val, on) + '</label>';
+      };
+
+      const table = (kind, title, icon, accent) => {
+        const isMrp = kind === 'mrp';
+        /* 1 Ltr comes straight after the margin: it is the figure the
+           margin sets and the one every other pack is worked from, and
+           on a phone it must be visible without scrolling sideways. */
+        const heads = isMrp ? ['1 Ltr', '200 ml', '500 ml', '5 Ltr', '15 Ltr']
+                            : ['Margin', '%', '1 Ltr', '200 ml', '500 ml', '5 Ltr'];
+        return '<div class="bg-white p-3.5 rounded-2xl border border-rose-100 shadow-xl space-y-2">' +
+          '<h3 class="text-xs font-black text-[#1A1A1A] border-b border-gray-100 pb-2">' +
+            '<i class="fa-solid ' + icon + ' mr-1" style="color:' + accent + '"></i>' + title + '</h3>' +
+          '<div class="overflow-x-auto -mx-1 px-1"><table class="w-full text-[11px]">' +
+            '<thead><tr class="text-[9px] uppercase tracking-wide text-gray-500">' +
+              '<th class="text-left py-1.5 pr-1 sticky left-0 bg-white">Oil</th>' +
+              heads.map(h => '<th class="text-right py-1.5 px-[3px] whitespace-nowrap' + (h === '1 Ltr' ? ' text-gray-800' : '') + '">' + h + '</th>').join('') +
+            '</tr></thead>' +
+            '<tbody id="rc-body-' + kind + '"></tbody>' +
+          '</table></div>' +
+          '<div id="rc-note-' + kind + '"></div>' +
+        '</div>';
+      };
+
+      box.innerHTML =
+        '<div class="bg-white p-3.5 rounded-2xl border border-rose-100 shadow-xl space-y-2.5">' +
+          '<div class="flex items-start justify-between gap-2">' +
+            '<div class="min-w-0">' +
+              '<h3 class="text-sm font-black text-[#1A1A1A]"><i class="fa-solid fa-calculator text-[#C0392B] mr-1"></i>Rate &amp; Profit Calculator</h3>' +
+              '<p class="text-[10px] text-gray-500 leading-snug">From the SJI pricing sheet. Green boxes are inputs; everything else works itself out.</p>' +
+            '</div>' +
+            '<button onclick="rcReset()" class="shrink-0 text-[10px] font-bold text-gray-500 border border-gray-200 rounded-lg px-2 py-1">' +
+              '<i class="fa-solid fa-rotate-left mr-1"></i>Sheet values</button>' +
+          '</div>' +
+          '<div class="flex gap-1.5 overflow-x-auto pb-1 -mx-1 px-1">' + chips + '</div>' +
+        '</div>' +
+
+        /* Table 1 */
+        '<div class="bg-white p-3.5 rounded-2xl border border-rose-100 shadow-xl space-y-3">' +
+          '<h3 class="text-xs font-black text-[#1A1A1A] border-b border-gray-100 pb-2">' +
+            '<span class="inline-block w-5 h-5 rounded-full bg-[#C0392B] text-white text-[10px] text-center leading-5 mr-1">1</span>' +
+            'Cost of 1 litre — ' + sel.en + ' <span class="font-normal text-gray-400">' + sel.mr + '</span></h3>' +
+          '<div class="grid grid-cols-2 gap-2">' +
+            field('Oil yield', 'oil', '%') +
+            field('Wastage', 'waste', '%') +
+            field('Seed rate', 'nut', '₹/kg') +
+            field('Cake sells at', 'meal', '₹/kg') +
+          '</div>' +
+          '<div class="grid grid-cols-3 gap-2 items-end pt-1 border-t border-dashed border-gray-200">' +
+            field('Bottle', 'bottle', '₹', 'shared') +
+            field('Label', 'label', '₹', 'shared') +
+            field('Labour + trans.', 'labour', '₹/L', 'shared') +
+          '</div>' +
+          '<p class="text-[9px] text-gray-400 -mt-1">Bottle, label and labour apply to every oil.</p>' +
+          '<div id="rc-cost" class="rounded-xl bg-gray-50 border border-gray-200 p-3"></div>' +
+        '</div>' +
+
+        /* GST toggle sits above the two tables it changes */
+        '<div class="flex items-center justify-between gap-2 bg-white px-3.5 py-2.5 rounded-2xl border border-rose-100 shadow-xl">' +
+          '<div class="min-w-0">' +
+            '<p class="text-[11px] font-black text-gray-800">Show retail &amp; wholesale with 5% GST</p>' +
+            '<p class="text-[9px] text-gray-500 leading-snug">Off: the sheet’s figures. On: what the app bills, e.g. ₹310 → ₹326.</p>' +
+          '</div>' +
+          '<button id="rc-gst" onclick="rcToggleGst()" role="switch" class="shrink-0 w-11 h-6 rounded-full relative transition"></button>' +
+        '</div>' +
+
+        table('retail', '2 · Retail rates',    'fa-store',      '#C0392B') +
+        table('whole',  '3 · Wholesale rates', 'fa-truck-fast', '#0F766E') +
+        table('mrp',    '4 · MRP',             'fa-tag',        '#7C3AED');
+
+      rcRefresh();
+    }
+
+    /* Everything that is a result, redrawn in place. */
+    function rcRefresh() {
+      const st = rcState;
+      const all = rcAll(st);
+      const row = all.find(r => r.o.id === rcSelected) || all[0];
+      const c = row.cost;
+
+      const gst = document.getElementById('rc-gst');
+      if (gst) {
+        gst.setAttribute('aria-checked', rcWithGst ? 'true' : 'false');
+        gst.style.background = rcWithGst ? '#C0392B' : '#D1D5DB';
+        gst.innerHTML = '<span style="position:absolute;top:2px;left:' + (rcWithGst ? '22px' : '2px') +
+          ';width:20px;height:20px;border-radius:9999px;background:#fff;transition:left .15s"></span>';
+      }
+
+      const cost = document.getElementById('rc-cost');
+      if (cost) {
+        const ln = (label, val, cls) => '<div class="flex justify-between gap-2 py-0.5 ' + (cls || '') + '">' +
+          '<span>' + label + '</span><span class="font-bold whitespace-nowrap">' + val + '</span></div>';
+        const f3 = v => Number(v).toFixed(3);
+        cost.innerHTML =
+          '<p class="text-[10px] font-bold text-gray-500 uppercase tracking-wide mb-1">From 1 kg of seed</p>' +
+          '<div class="grid grid-cols-3 gap-2 text-center mb-2">' +
+            '<div class="bg-white rounded-lg border border-gray-200 p-1.5"><p class="text-[9px] text-gray-500">Oil</p>' +
+              '<p class="text-xs font-black">' + f3(c.oilLtr) + ' L</p><p class="text-[9px] text-gray-400">' + f3(c.oilKg) + ' kg</p></div>' +
+            '<div class="bg-white rounded-lg border border-gray-200 p-1.5"><p class="text-[9px] text-gray-500">Cake</p>' +
+              '<p class="text-xs font-black">' + f3(c.mealKg) + ' kg</p></div>' +
+            '<div class="bg-white rounded-lg border border-gray-200 p-1.5"><p class="text-[9px] text-gray-500">Wastage</p>' +
+              '<p class="text-xs font-black">' + f3(c.wasteKg) + ' kg</p></div>' +
+          '</div>' +
+          (c.ready
+            ? '<div class="text-[11px] text-gray-700">' +
+                ln('Seed', rcRs2(c.seedCost)) +
+                ln('Less cake sold', '− ' + rcRs2(c.mealCredit), 'text-emerald-700') +
+                ln('<b>Oil cost per litre</b>', '<b>' + rcRs2(c.perLtr) + '</b>', 'border-t border-gray-200 mt-1 pt-1') +
+                ln('+ Bottle, label, labour', rcRs2((rcNum(st.bottle) || 0) + (rcNum(st.label) || 0) + (rcNum(st.labour) || 0))) +
+              '</div>' +
+              '<div class="mt-2 rounded-lg bg-[#C0392B] text-white px-3 py-2 flex justify-between items-center">' +
+                '<span class="text-[11px] font-bold">Minimum price for 1 Ltr</span>' +
+                '<span class="text-base font-black">' + rcRs2(c.min) + '</span>' +
+              '</div>' +
+              '<p class="text-[9px] text-gray-500 mt-1.5">Before any margin. Selling below this loses money on every litre.</p>'
+            : '<p class="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2">' +
+                'Enter a seed rate to price ' + row.o.en + '.</p>');
+      }
+
+      const name = o => '<td class="py-1.5 pr-1 sticky left-0 bg-inherit">' +
+        '<span class="block font-black text-gray-900 leading-tight">' + o.en.replace(' Oil', '') + '</span>' +
+        '<span class="block text-[9px] text-gray-400 leading-tight">' + o.mr + '</span></td>';
+      const cell = (v, strong) => '<td class="text-right py-1.5 px-[3px] whitespace-nowrap ' +
+        (strong ? 'font-black text-gray-900 text-[11.5px]' : 'text-gray-600 text-[10.5px]') + '">' + rcRs(v) + '</td>';
+      const rowCls = o => (o.id === rcSelected ? 'bg-rose-50' : 'bg-white') + ' border-t border-gray-100';
+
+      /* Only oils with a seed rate get a row; the rest are named in one
+         line. A margin box for an oil that has no cost would set a price
+         with nothing under it. Rows are rebuilt only when that set
+         changes — typing a seed rate in table 1 — never while a margin
+         box is being typed in. */
+      const priced = all.filter(r => r.cost.ready);
+      const unpriced = all.filter(r => !r.cost.ready).map(r => r.o.en.replace(' Oil', ''));
+      const sig = priced.map(r => r.o.id).join(',');
+
+      ['retail', 'whole'].forEach(kind => {
+        const body = document.getElementById('rc-body-' + kind);
+        if (!body) return;
+        /* Margin boxes keep their focus: only the figures around them are
+           rewritten once the table exists. */
+        if (body.dataset.built !== sig) {
+          body.innerHTML = priced.map(r => {
+            const o = r.o;
+            const key = kind === 'retail' ? 'retail' : 'whole';
+            return '<tr id="rc-' + kind + '-' + o.id + '" class="' + rowCls(o) + '">' + name(o) +
+              '<td class="py-1 pr-[3px] w-[46px]">' +
+                rcInput('rc-m-' + kind + '-' + o.id, o[key], "rcSetOil('" + o.id + "','" + key + "', this.value)", '!w-[44px] !p-1') +
+              '</td><td class="rc-figs" colspan="5"></td></tr>';
+          }).join('') + (unpriced.length
+            ? '<tr><td colspan="7" class="pt-2 text-[9.5px] text-gray-400">' + unpriced.join(', ') +
+              ' \u2014 enter a seed rate in table 1 to price ' + (unpriced.length > 1 ? 'them' : 'it') + '.</td></tr>'
+            : '');
+          body.dataset.built = sig;
+        }
+        priced.forEach(r => {
+          const tr = document.getElementById('rc-' + kind + '-' + r.o.id);
+          if (!tr) return;
+          tr.className = rowCls(r.o);
+          const v = kind === 'retail' ? r.retail : r.whole;
+          const figs = tr.querySelector('.rc-figs');
+          /* The five figure cells replace the placeholder once, then are
+             updated by position. */
+          let cells = tr.querySelectorAll('.rc-fig');
+          if (!cells.length) {
+            figs.outerHTML = ['pct', 'l1', 's200', 's500', 's5'].map(k =>
+              '<td class="rc-fig text-right py-1.5 px-[3px] whitespace-nowrap" data-k="' + k + '"></td>').join('');
+            cells = tr.querySelectorAll('.rc-fig');
+          }
+          cells.forEach(td => {
+            const k = td.dataset.k;
+            if (!v) { td.innerHTML = k === 'pct' ? '' : '<span class="text-gray-300">—</span>'; return; }
+            if (k === 'pct') {
+              const good = v.pct >= 0.15, ok = v.pct >= 0.08;
+              td.innerHTML = '<span class="text-[9.5px] font-black px-1 py-0.5 rounded ' +
+                (good ? 'bg-emerald-100 text-emerald-800' : ok ? 'bg-amber-100 text-amber-800' : 'bg-red-100 text-red-800') +
+                '">' + rcPct(v.pct) + '</span>';
+              return;
+            }
+            const val = v[k];
+            td.className = 'rc-fig text-right py-1.5 px-[3px] whitespace-nowrap ' + (k === 'l1' ? 'font-black text-gray-900 text-[11.5px]' : 'text-gray-600 text-[10.5px]');
+            td.innerHTML = val === null ? '<span class="text-gray-300">—</span>' : rcRs(rcG(val));
+          });
+        });
+      });
+
+      const mrpBody = document.getElementById('rc-body-mrp');
+      if (mrpBody) {
+        mrpBody.innerHTML = all.filter(r => r.mrp).map(r =>
+          '<tr class="' + rowCls(r.o) + '">' + name(r.o) +
+            cell(r.mrp.l1, true) + cell(r.mrp.s200) + cell(r.mrp.s500) + cell(r.mrp.s5) + cell(r.mrp.s15) +
+          '</tr>').join('') ||
+          '<tr><td colspan="6" class="py-3 text-center text-gray-400">Enter seed rates to see MRP.</td></tr>';
+      }
+
+      /* Notes under the tables: what the figures mean, and anything that
+         looks wrong — a wholesale pack dearer than the same pack at retail
+         is a pricing mistake that is easy not to notice in a grid. */
+      const clash = [];
+      all.forEach(r => {
+        if (!r.retail || !r.whole) return;
+        [['s200', '200 ml'], ['s500', '500 ml'], ['l1', '1 Ltr'], ['s5', '5 Ltr']].forEach(([k, lbl]) => {
+          if (r.whole[k] !== null && r.retail[k] !== null && r.whole[k] > r.retail[k]) {
+            clash.push(r.o.en.replace(' Oil', '') + ' ' + lbl + ': wholesale ' + rcRs(r.whole[k]) + ', retail ' + rcRs(r.retail[k]));
+          }
+        });
+      });
+      const gstNote = rcWithGst
+        ? '<p class="text-[9px] text-gray-500">Rates include 5% GST, rounded to the rupee — what the app bills. Margin % is on the price before GST.</p>'
+        : '<p class="text-[9px] text-gray-500">Before GST, as in the sheet. 1 Ltr = minimum price + margin, rounded down to ₹5; the other packs are worked from the 1 Ltr.</p>';
+      const n1 = document.getElementById('rc-note-retail');
+      if (n1) n1.innerHTML = gstNote;
+      const n2 = document.getElementById('rc-note-whole');
+      if (n2) n2.innerHTML = gstNote + (clash.length
+        ? '<div class="mt-1.5 text-[10px] text-red-800 bg-red-50 border border-red-200 rounded-lg p-2">' +
+            '<b><i class="fa-solid fa-triangle-exclamation mr-1"></i>Wholesale dearer than retail:</b><br>' +
+            clash.join('<br>') + '</div>'
+        : '');
+      const n3 = document.getElementById('rc-note-mrp');
+      if (n3) n3.innerHTML = '<p class="text-[9px] text-gray-500">1 Ltr MRP = retail 1 Ltr (before GST) × 1.75, not rounded, as in the sheet. MRP already includes all taxes by law.</p>';
+    }
+
+    function rcPick(id) { rcSelected = id; renderRateCalc(); }
+
+    function rcSetOil(id, key, value) {
+      const o = rcState.oils.find(x => x.id === id);
+      if (!o) return;
+      o[key] = value === '' ? null : Number(value);
+      rcRefresh();
+      rcSave();
+    }
+
+    function rcSetShared(key, value) {
+      rcState[key] = value === '' ? null : Number(value);
+      rcRefresh();
+      rcSave();
+    }
+
+    function rcToggleGst() { rcWithGst = !rcWithGst; rcRefresh(); rcSave(); }
+
+    function rcReset() {
+      if (!confirm('Put every figure back to the values in the SJI pricing sheet?')) return;
+      rcState = rcFresh();
+      rcWithGst = false;
+      renderRateCalc();
+      rcSave();
     }
 
     function renderPrivate() {

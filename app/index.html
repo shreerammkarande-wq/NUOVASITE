@@ -86,6 +86,35 @@ img{display:block;max-width:100%}
 }
 
 /* ---------- Screens ---------- */
+/* ── News / Offers card (text comes from Firestore: announcements/current) ── */
+.news{background:#fff;border:1px solid var(--line);border-left:4px solid var(--orange);
+  border-radius:10px;margin:14px 0 0;overflow:hidden;position:relative}
+.news[hidden]{display:none}
+.news-img{display:block;width:100%;max-height:260px;object-fit:contain;background:var(--band)}
+.news-in{padding:12px 14px 14px}
+.news-top{display:flex;align-items:center;gap:8px;margin-bottom:6px}
+.news-lbl{font-family:var(--head);font-size:12px;letter-spacing:.08em;text-transform:uppercase;
+  color:var(--orange-dark);font-weight:500}
+.news-tabs{margin-left:auto;display:flex;border:1px solid var(--line);border-radius:999px;overflow:hidden}
+.news-tabs button{border:0;background:#fff;color:var(--body);font:inherit;font-size:13px;
+  padding:3px 10px;cursor:pointer}
+.news-tabs button.on{background:var(--teal);color:#fff}
+.news-tabs button[data-l="mr"]{font-family:var(--deva)}
+.news-x{border:0;background:transparent;color:var(--muted);font-size:20px;line-height:1;
+  padding:0 2px 0 6px;cursor:pointer}
+.news-txt{white-space:pre-line;color:var(--ink);font-size:16px;line-height:1.55;margin:0}
+.news-txt.mr{font-family:var(--deva)}
+.news-call{display:inline-block;margin-top:10px;background:var(--teal);color:#fff;
+  text-decoration:none;border-radius:999px;padding:6px 14px;font-size:14px}
+.upiapps{margin:14px 0 12px}
+.upiapps[hidden]{display:none}
+.upiapps-h{font-family:var(--head);font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:0 0 8px;text-align:center}
+.upiapps-row{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.upiapps-row button{display:flex;flex-direction:column;align-items:center;gap:5px;background:#fff;border:1px solid var(--line);
+  border-radius:12px;padding:10px 4px;font:inherit;font-size:13.5px;color:var(--ink);cursor:pointer}
+.upiapps-row b{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;color:#fff;font-family:var(--head);font-size:17px;font-weight:500}
+.ua-g{background:#1A73E8}.ua-p{background:#5F259F;font-family:var(--deva)!important}.ua-t{background:#00BAF2}
+.total .r.gst{font-size:13.5px;color:var(--muted)}
 .screen{display:none;animation:fade .18s ease}
 .screen.on{display:block}
 @keyframes fade{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
@@ -359,12 +388,29 @@ body.sheet-open .install{display:none}
       </div>
     </div>
   </div>
+  <div class="wrap">
+    <div class="news" id="newsBox" hidden>
+      <img class="news-img" id="newsImg" alt="" hidden>
+      <div class="news-in">
+        <div class="news-top">
+          <span class="news-lbl">News from Nuova</span>
+          <div class="news-tabs" id="newsTabs">
+            <button type="button" data-l="en" class="on">English</button>
+            <button type="button" data-l="mr">मराठी</button>
+          </div>
+          <button type="button" class="news-x" id="newsX" aria-label="Hide this message">×</button>
+        </div>
+        <p class="news-txt" id="newsTxt"></p>
+        <a class="news-call" id="newsCall" href="tel:+919763728630">📞 Call to order</a>
+      </div>
+    </div>
+  </div>
   <div class="wrap" id="browserWarn"></div>
   <div class="wrap">
     <h2 class="sect-h">Our Oils</h2>
     <div class="grid" id="grid"></div>
     <div class="note" style="margin-top:16px">
-      <b>Delivery.</b> Orders under 5 litres: ₹100 within Pune, ₹300 anywhere else in India. 5 litres and above: free delivery in Pune; outside Pune the courier freight is confirmed on WhatsApp.
+      <b>Delivery.</b> ₹100 within Pune, ₹200 elsewhere in Maharashtra, ₹300 outside Maharashtra — added to your bill. All prices include GST.
     </div>
     <div class="pad"></div>
   </div>
@@ -473,15 +519,24 @@ body.sheet-open .install{display:none}
       <p class="qrhead">Scan &amp; pay with any UPI app</p>
       <div class="qrbox"><canvas id="payQr" width="300" height="300" aria-label="UPI payment QR code"></canvas></div>
       <p class="qrvpa" id="payVpa"></p>
-      <p class="qrmerch">SHRI JAGDAMBA INDUSTRY</p>
+      <p class="qrmerch">SMITA KARANDE · SHRI JAGDAMBA INDUSTRY</p>
       <div class="qrapps">
         <span>GPay</span><span>PhonePe</span><span>Paytm</span><span>BHIM</span><span>Any bank app</span>
       </div>
     </div>
 
+    <div class="upiapps" id="upiApps">
+      <p class="upiapps-h">Pay directly in your app</p>
+      <div class="upiapps-row">
+        <button type="button" onclick="openUpiIn('gpay')"><b class="ua-g">G</b>Google Pay</button>
+        <button type="button" onclick="openUpiIn('phonepe')"><b class="ua-p">पे</b>PhonePe</button>
+        <button type="button" onclick="openUpiIn('paytm')"><b class="ua-t">P</b>Paytm</button>
+      </div>
+    </div>
+
     <button class="btn btn--teal" id="payNowBtn" onclick="openUpiApp()">
       <svg viewBox="0 0 24 24"><path d="M3 10h18M6 3h12a3 3 0 013 3v12a3 3 0 01-3 3H6a3 3 0 01-3-3V6a3 3 0 013-3z"/></svg>
-      <span id="payNowLabel">Pay in my UPI app</span>
+      <span id="payNowLabel">Pay in another UPI app</span>
     </button>
 
     <div class="paylinks">
@@ -534,7 +589,7 @@ body.sheet-open .install{display:none}
     <div class="info">
       <h4>Talk to us</h4>
       <p>Monday to Saturday, 9 am to 7 pm<br>
-      <a href="tel:+919763728630">+91 97637 28630</a> &nbsp;·&nbsp; <a href="tel:+917350071696">+91 73500 71696</a></p>
+      <a href="tel:+919763728630">+91 97637 28630</a> &nbsp;·&nbsp; <a href="tel:+919540413330">+91 95404 13330</a></p>
     </div>
 
     <button class="btn btn--wa" onclick="waPlain()">
@@ -555,7 +610,7 @@ body.sheet-open .install{display:none}
 
     <div class="info">
       <h4>Delivery &amp; freight</h4>
-      <p>Orders under 5 litres: ₹100 within Pune, ₹300 anywhere else in India. 5 litres and above: free delivery in Pune; outside Pune the courier freight depends on weight and destination and is confirmed on WhatsApp before you pay.</p>
+      <p>₹100 within Pune, ₹200 elsewhere in Maharashtra and ₹300 outside Maharashtra. The charge is worked out from your pincode and shown in your bill before you pay.</p>
     </div>
 
     <div class="info">
@@ -682,22 +737,44 @@ const SHOP = {
   whatsapp : '919763728630',          // orders land here
   name     : 'Nuova',
   company  : 'Shri Jagdamba Industry',
-  upi      : '7350071696m@pnb',          // from your PNB BHIM QR
-  upiName  : 'SHRI JAGDAMBA INDUSTRY',
-  upiMc    : '5099'                      // merchant category, same as the printed QR
+  upi      : '9156433308@pnb',           // same UPI ID as the SJ Monitor invoices
+  upiName  : 'Smita Karande'             // the name UPI apps show for that ID
 };
 
-/* DELIVERY CHARGES
-   Orders under 5 litres: Rs 100 within Pune, Rs 300 outside Pune (anywhere in India).
-   Orders of 5 litres or more: free within Pune; outside Pune the courier
-   freight is confirmed on WhatsApp, as before.
-   "Within Pune" = delivery pincode starting 411 or 412 (Pune city and district). */
+/* DELIVERY CHARGES (Dec 2026), added to the bill:
+   Rs 100 within Pune, Rs 200 elsewhere in Maharashtra, Rs 300 outside Maharashtra.
+   Worked out from the delivery pincode:
+     Pune        = starts 411 or 412
+     Maharashtra = starts 40 to 44 (except 403, which is Goa) */
 const DELIVERY = {
   pune     : 100,
+  maha     : 200,
   outside  : 300,
-  freeFromLitres : 5,
-  isPune   : pin => /^41[12]\d{3}$/.test(String(pin || ''))
+  isPune   : pin => /^41[12]\d{3}$/.test(String(pin || '')),
+  isMaha   : pin => /^4[0-4]\d{4}$/.test(String(pin || '')) && !/^403/.test(String(pin || ''))
 };
+const DELIVERY_TEXT = 'Delivery: ₹100 within Pune, ₹200 elsewhere in Maharashtra, ₹300 outside Maharashtra.';
+
+/* GST is already inside every price (same as the SJ Monitor invoices).
+   The bill shows it split as CGST 2.5% + SGST 2.5% on the oils; oil cake is nil-rated.
+   Delivery is shown separately, as on the invoices. */
+function gstSplit(lines){
+  let tax = 0;
+  (lines || []).forEach(l => {
+    const pct = /cake/i.test(String(l.name || '') + ' ' + String(l.cat || '')) ? 0 : 5;
+    const g = Number(l.rs || 0) * Number(l.qty || 0);
+    if (pct) tax += g - g / (1 + pct / 100);
+  });
+  tax = Math.round(tax * 100) / 100;
+  const cgst = Math.round((tax / 2) * 100) / 100;
+  return { cgst, sgst: Math.round((tax - cgst) * 100) / 100 };
+}
+const rs2 = n => '₹' + Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits:2, maximumFractionDigits:2 });
+function gstRows(lines){
+  const g = gstSplit(lines);
+  return `<div class="r gst"><span>Includes CGST 2.5%</span><span>${rs2(g.cgst)}</span></div>
+      <div class="r gst"><span>Includes SGST 2.5%</span><span>${rs2(g.sgst)}</span></div>`;
+}
 
 /* Same Firebase project as your internal order management app, so a customer
    order lands directly in Records. Publishable by design — the Firestore
@@ -869,15 +946,12 @@ const cartLitres = () => cart.reduce((a, l) => a + packLitres(l.sz) * l.qty, 0);
 
 /* Delivery for the current basket. pin may be empty (not known yet). */
 function deliveryFor(pin){
-  const big = cartLitres() >= DELIVERY.freeFromLitres;
   const known = /^\d{6}$/.test(String(pin || ''));
-  const pune = DELIVERY.isPune(pin);
   if (!known) return { amt: 0, known: false,
-    label: big ? 'Free in Pune' : rs(DELIVERY.pune) + ' Pune / ' + rs(DELIVERY.outside) + ' outside Pune' };
-  if (big) return { amt: 0, known: true, pune,
-    label: pune ? 'Free (5 L and above)' : 'Courier freight confirmed on WhatsApp' };
-  return { amt: pune ? DELIVERY.pune : DELIVERY.outside, known: true, pune,
-    label: pune ? 'Delivery (Pune)' : 'Delivery (outside Pune)' };
+    label: rs(DELIVERY.pune) + ' Pune / ' + rs(DELIVERY.maha) + ' Maharashtra / ' + rs(DELIVERY.outside) + ' outside' };
+  const pune = DELIVERY.isPune(pin), maha = DELIVERY.isMaha(pin);
+  return { amt: pune ? DELIVERY.pune : maha ? DELIVERY.maha : DELIVERY.outside, known: true, pune,
+    label: pune ? 'Delivery (Pune)' : maha ? 'Delivery (Maharashtra)' : 'Delivery (outside Maharashtra)' };
 }
 
 function changeQty(key, d){
@@ -928,9 +1002,10 @@ function renderCart(){
       <div class="r"><span>Items (${cart.reduce((a,l)=>a+l.qty,0)})</span><span>${rs(cartTotal())}</span></div>
       ${(() => { const dl = deliveryFor(customer && customer.pin);
         return `<div class="r"><span>Delivery</span><span${dl.known ? '' : ' style="color:var(--teal)"'}>${dl.known ? (dl.amt ? rs(dl.amt) : dl.label) : dl.label}</span></div>
-      <div class="r big"><span>To pay</span><span>${dl.known ? rs(cartTotal() + dl.amt) : rs(cartTotal()) + ' + delivery'}</span></div>`; })()}
+      <div class="r big"><span>To pay</span><span>${dl.known ? rs(cartTotal() + dl.amt) : rs(cartTotal()) + ' + delivery'}</span></div>
+      ${gstRows(cart)}`; })()}
     </div>
-    <div class="note">Delivery: ${rs(DELIVERY.pune)} within Pune and ${rs(DELIVERY.outside)} outside Pune for orders under 5 litres. 5 litres and above: free in Pune; outside Pune the courier freight is confirmed on WhatsApp.</div>
+    <div class="note">${DELIVERY_TEXT} Prices include GST.</div>
     <button class="btn btn--teal" onclick="go('checkout')">Continue to delivery details</button>
     <div style="height:10px"></div>
     <button class="btn btn--line" onclick="go('shop')">Add more oils</button>`;
@@ -942,8 +1017,9 @@ function drawCheckoutTotal(){
   const dl = deliveryFor(pin);
   document.getElementById('coTotal').innerHTML = `
     ${cart.map(l => `<div class="r"><span>${esc(l.name.replace(' Oil',''))} ${l.sz} × ${l.qty}</span><span>${rs(l.rs * l.qty)}</span></div>`).join('')}
-    <div class="r"><span>${dl.known ? dl.label : 'Delivery'}</span><span>${dl.known ? (dl.amt ? rs(dl.amt) : (dl.pune ? 'Free' : 'On WhatsApp')) : 'Enter pincode'}</span></div>
-    <div class="r big"><span>To pay</span><span>${rs(cartTotal() + dl.amt)}</span></div>`;
+    <div class="r"><span>${dl.known ? dl.label : 'Delivery'}</span><span>${dl.known ? rs(dl.amt) : 'Enter pincode'}</span></div>
+    <div class="r big"><span>To pay</span><span>${rs(cartTotal() + dl.amt)}</span></div>
+    ${gstRows(cart)}`;
 }
 
 function renderCheckoutTotal(){
@@ -984,7 +1060,8 @@ function placeOrder(){
     at      : now.toISOString(),
     items   : cart.map(l => ({ id:l.id, name:l.name, sz:l.sz, rs:l.rs, qty:l.qty, cat:l.cat, unit:l.unit })),
     itemsTotal: cartTotal(),
-    delivery: { amt: dl.amt, note: dl.amt ? dl.label : (dl.pune ? 'Free delivery (Pune)' : 'Courier freight to be confirmed') },
+    delivery: { amt: dl.amt, note: dl.label },
+    gst     : gstSplit(cart),
     total   : cartTotal() + dl.amt,
     customer: d,
     status  : 'Placed',
@@ -1040,6 +1117,7 @@ function initCloud(){
     if (typeof firebase === 'undefined' || !firebase.initializeApp) return;
     if (!firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
     cloudDb = firebase.firestore();
+    listenNews();   // the news card needs no sign-in
     firebase.auth().signInAnonymously()
       .then(cred => {
         cloudUid   = cred.user.uid;
@@ -1072,6 +1150,67 @@ function logInstall(){
       .catch(() => {}); // try again next time the app opens
   } catch (e) { /* never block the app */ }
 }
+/* ══════════ NEWS / OFFERS CARD ══════════
+   Shows one message at the top of the Shop screen.
+   It is read from Firestore document  announcements/current  with fields:
+     active  (true/false)   en (English text)   mr (Marathi text)
+     image   (optional picture link)            postedOn ("2026-12-09")
+     showUntil (optional "2026-12-10"; hidden after that date)
+   The last message is kept on the phone, so it also shows offline.
+   A customer can close it with ×; a NEW message (new postedOn) shows again. */
+let newsData = null, newsLang = 'en';
+function newsKey(n){ return (n && (n.postedOn || '')) + '|' + ((n && n.en) || '').slice(0,40); }
+function renderNews(){
+  const box = document.getElementById('newsBox');
+  if (!box) return;
+  const n = newsData;
+  const today = new Date().toISOString().slice(0,10);
+  const show = n && n.active !== false && (n.en || n.mr)
+            && !(n.showUntil && String(n.showUntil) < today)
+            && localStorage.getItem('nuovaNewsHidden') !== newsKey(n);
+  if (!show){ box.hidden = true; return; }
+  const hasMr = !!n.mr, hasEn = !!n.en;
+  if (newsLang === 'mr' && !hasMr) newsLang = 'en';
+  if (newsLang === 'en' && !hasEn) newsLang = 'mr';
+  document.getElementById('newsTabs').style.display = (hasMr && hasEn) ? '' : 'none';
+  document.querySelectorAll('#newsTabs button').forEach(b => b.classList.toggle('on', b.dataset.l === newsLang));
+  const t = document.getElementById('newsTxt');
+  t.textContent = newsLang === 'mr' ? n.mr : n.en;
+  t.classList.toggle('mr', newsLang === 'mr');
+  t.lang = newsLang;
+  const img = document.getElementById('newsImg');
+  if (n.image && /^https:\/\//.test(n.image)){
+    img.src = n.image; img.hidden = false;
+    img.onerror = () => { img.hidden = true; };
+  } else { img.hidden = true; img.removeAttribute('src'); }
+  box.hidden = false;
+}
+function startNews(){
+  try {
+    const saved = localStorage.getItem('nuovaNews');
+    if (saved){ newsData = JSON.parse(saved); renderNews(); }
+  } catch(e){}
+  document.querySelectorAll('#newsTabs button').forEach(b =>
+    b.addEventListener('click', () => { newsLang = b.dataset.l; renderNews(); }));
+  const x = document.getElementById('newsX');
+  if (x) x.addEventListener('click', () => {
+    try { localStorage.setItem('nuovaNewsHidden', newsKey(newsData)); } catch(e){}
+    document.getElementById('newsBox').hidden = true;
+  });
+}
+function listenNews(){
+  if (!cloudDb) return;
+  cloudDb.collection('announcements').doc('current').onSnapshot(doc => {
+    newsData = doc.exists ? doc.data() : null;
+    try {
+      if (newsData) localStorage.setItem('nuovaNews', JSON.stringify(newsData));
+      else localStorage.removeItem('nuovaNews');
+    } catch(e){}
+    renderNews();
+  }, () => { /* no permission or offline: keep the saved copy */ });
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startNews);
+else startNews();
 window.addEventListener('nuova-firebase-ready', initCloud);
 setTimeout(initCloud, 3000);            // in case the event fired before this ran
 
@@ -1552,11 +1691,9 @@ function upiUri(order){
   const q = [
     'pa=' + SHOP.upi,                                  // @ stays literal
     'pn=' + encodeURIComponent(SHOP.upiName),          // spaces become %20
-    'mc=' + SHOP.upiMc,
     'am=' + Number(order.total).toFixed(2),
     'cu=INR',
-    'tn=' + encodeURIComponent('Nuova ' + order.no),
-    'mode=02'
+    'tn=' + encodeURIComponent('Nuova ' + order.no)
   ];
   return 'upi://pay?' + q.join('&');
 }
@@ -1568,9 +1705,13 @@ function openPayment(order){
   document.getElementById('payNo').textContent  = 'Order ' + order.no;
   document.getElementById('payAmt').textContent = rs(order.total);
   document.getElementById('payVpa').textContent = SHOP.upi;
-  document.getElementById('payNowLabel').textContent = 'Pay ' + rs(order.total) + ' in my UPI app';
+  document.getElementById('payNowLabel').textContent = 'Pay ' + rs(order.total) + ' in another UPI app';
+  const ua = document.getElementById('upiApps'); if (ua) ua.hidden = !(iOS || /Android/i.test(navigator.userAgent));
+  const g = order.gst || gstSplit(order.items);
   document.getElementById('freightNote').innerHTML =
-    'This is the value of the oils. If your order needs couriering, we will quote the freight on WhatsApp and collect it separately — never without telling you first.';
+    'Oils ' + rs(order.itemsTotal != null ? order.itemsTotal : order.total) +
+    (order.delivery && order.delivery.amt ? ' + ' + esc(order.delivery.note) + ' ' + rs(order.delivery.amt) : '') +
+    ' = <b>' + rs(order.total) + '</b>. Includes CGST 2.5% ' + rs2(g.cgst) + ' and SGST 2.5% ' + rs2(g.sgst) + '.';
 
   try {
     paintQr(document.getElementById('payQr'), upiUri(order));
@@ -1597,6 +1738,23 @@ function openUpiApp(){
     window.addEventListener('pagehide', () => clearTimeout(t), { once:true });
   }
   window.location.href = uri;
+}
+
+/* Open one particular UPI app with the amount filled in.
+   Each app has its own link; the details after the ? are the same UPI ones. */
+const UPI_APP_LINKS = {
+  gpay   : { android:'tez://upi/pay?',  ios:'gpay://upi/pay?',  name:'Google Pay' },
+  phonepe: { android:'phonepe://pay?',  ios:'phonepe://pay?',   name:'PhonePe' },
+  paytm  : { android:'paytmmp://pay?',  ios:'paytmmp://pay?',   name:'Paytm' }
+};
+function openUpiIn(app){
+  if (!payingOrder) return;
+  const a = UPI_APP_LINKS[app]; if (!a) return;
+  const query = upiUri(payingOrder).split('?')[1];
+  const t = setTimeout(() => toast(a.name + ' did not open — scan the QR above instead'), 2200);
+  window.addEventListener('pagehide', () => clearTimeout(t), { once:true });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) clearTimeout(t); }, { once:true });
+  window.location.href = (iOS ? a.ios : a.android) + query;
 }
 
 /* ══════════ CARD / NETBANKING / WALLET ══════════════════════════════════
@@ -1813,16 +1971,19 @@ function copyVpa(){
   }
 }
 
-/* The printed bank QR, as a safety net */
+/* Safety net: a plain QR for our UPI ID without the amount, for apps
+   that refuse a QR with the amount already filled in. */
 function showBankQr(){
   document.getElementById('sheetBody').innerHTML = `
     <h2 style="font-size:20px;text-transform:uppercase;margin-bottom:4px">Our standard QR</h2>
-    <p class="pk-note" style="margin-bottom:14px">This is the QR from our bank. It does not carry the amount, so type
+    <p class="pk-note" style="margin-bottom:14px">This QR does not carry the amount, so type
       <b>${rs(payingOrder ? payingOrder.total : 0)}</b> into your UPI app yourself${payingOrder ? `, and put <b>${payingOrder.no}</b> in the note` : ''}.</p>
-    <img src="img/bankqr.jpg" alt="Shri Jagdamba Industry BHIM UPI QR code"
-         style="width:100%;max-width:300px;margin:0 auto;border-radius:12px;border:1px solid var(--line)">
-    <div style="height:16px"></div>
+    <div style="text-align:center"><canvas id="plainQr" width="300" height="300" style="width:100%;max-width:280px;border-radius:12px;border:1px solid var(--line)"></canvas></div>
+    <p class="qrvpa" style="text-align:center">${SHOP.upi}</p>
+    <div style="height:12px"></div>
     <button class="btn btn--teal" onclick="closeSheet()">Done</button>`;
+  try { paintQr(document.getElementById('plainQr'),
+    'upi://pay?pa=' + SHOP.upi + '&pn=' + encodeURIComponent(SHOP.upiName) + '&cu=INR'); } catch(e){}
   openSheetUI();
 }
 

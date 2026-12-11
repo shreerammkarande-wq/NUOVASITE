@@ -39,7 +39,7 @@ function agreedRate(customerName, product) {
 const PAYMENT_MODES   = ['Bank Transfer / UPI', 'Cash', 'Cheque'];
 const PACKAGING_MODES = ['INWARD', 'USAGE'];
 const TIERS           = ['retail', 'wholesale'];
-const MAX_ITEMS       = 4;   // the app's own order form caps at four varieties
+const MAX_ITEMS       = 6;   // the app's own order form caps at six varieties
 
 /* A problem with one record, phrased so a person can act on it. */
 function Problem(msg) { return { ok: false, error: msg }; }
@@ -135,6 +135,28 @@ function buildOrder(r) {
 
   const usedCard = !!CUSTOMER_RATES[customer.trim().toLowerCase()];
 
+  /* Taxable bill, as ticked on the app's order form: rates are before
+     GST, and 5% (2.5 + 2.5) is added on oil, nil on cake, the total then
+     rounded to the rupee. Anything but an explicit true is a plain bill.
+     Mirrors invoiceTaxAdded() in index.html. */
+  const gstBill = (r.gstBill === true);
+  let gstAmount = 0, billTotal = Math.round(total * 100) / 100;
+  if (gstBill) {
+    const byPct = {};
+    items.forEach(i => {
+      const pct = /cake/i.test(i.product) ? 0 : 5;
+      byPct[pct] = (byPct[pct] || 0) + i.quantity * i.rate;
+    });
+    Object.keys(byPct).forEach(pct => {
+      const taxable = Math.round(byPct[pct] * 100) / 100;
+      const tax = Math.round(taxable * Number(pct)) / 100;
+      const cgst = Math.round(tax / 2 * 100) / 100;
+      gstAmount += cgst + Math.round((tax - cgst) * 100) / 100;
+    });
+    gstAmount = Math.round(gstAmount * 100) / 100;
+    billTotal = Math.round(billTotal + gstAmount);
+  }
+
   const out = {
     type:         'order',
     customer:     customer,
@@ -145,13 +167,15 @@ function buildOrder(r) {
     delivered:    delivered,
     deliveryDate: delivered ? date : null,
     items:        items,
-    totalAmount:  Math.round(total * 100) / 100,
+    gstBill:      gstBill,
+    gstAmount:    gstAmount,
+    totalAmount:  billTotal,
     date:         date
   };
   return { ok: true, record: out,
            summary: customer + ' — ' + items.map(i => i.quantity + ' x ' + i.product).join(', ') +
                     ' = ₹' + out.totalAmount.toLocaleString('en-IN') +
-                    ' (' + (usedCard ? 'agreed card' : tier) + ', ' +
+                    ' (' + (usedCard ? 'agreed card' : tier) + ', ' + (gstBill ? 'GST added, ' : '') +
                     (delivered ? 'delivered' : 'pending') + ')' };
 }
 

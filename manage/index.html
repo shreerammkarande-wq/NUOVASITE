@@ -440,10 +440,14 @@
                  APP_VERSION with every change, same as the service worker. -->
             <span id="app-version" class="text-[9px] font-bold text-gray-400 align-top tracking-normal"></span>
           </h1>
-          <p id="cloud-status" class="text-[11px] text-[#C0392B] font-bold leading-none flex items-center gap-1.5 mt-0.5">
+          <!-- Filled in by renderSyncStatus(). It used to be fixed text
+               reading "Live Cloud Sync" whatever was happening, which is
+               how unsaved entries went unnoticed. Tap it to see what is
+               waiting. -->
+          <button id="cloud-status" onclick="openSyncPanel()" class="text-[11px] text-[#C0392B] font-bold leading-none flex items-center gap-1.5 mt-0.5">
             <span class="w-1.5 h-1.5 rounded-full bg-[#C0392B] animate-pulse"></span>
             Live Cloud Sync
-          </p>
+          </button>
         </div>
       </div>
     </div>
@@ -1199,7 +1203,243 @@
   <script>
     /* Shown beside the title so you can see at a glance which build a
        phone is running. Must be bumped together with CACHE in sw.js. */
-    const APP_VERSION = 'v44';
+    const APP_VERSION = 'v45';
+
+    /* ══════════════ THE OUTBOX ════════════════════════════════════════
+       Why entries went missing, and what stops it now.
+
+       The screen used to be updated first and the cloud told second, in a
+       try/catch that swallowed any failure. Then, whenever the cloud's
+       copy arrived, the app REPLACED its list with it. So any entry that
+       never reached the cloud — typed on a weak signal at the unit, the
+       phone closing the app before the save finished, or the Firebase
+       library not loading at all because the app was opened with no
+       signal — showed on screen, and then quietly vanished the next time
+       the app opened with a connection. The header said "Live Cloud
+       Sync" throughout, because it was hard-coded.
+
+       Now every write goes into this outbox, kept on the phone, and
+       leaves it only when the server has confirmed it. Until then:
+         · it is re-sent on every start, every reconnect, and every 20 s;
+         · it is laid over whatever the cloud sends, so it cannot be
+           wiped off the screen;
+         · the header says how many are waiting, and goes red if the
+           server refuses one, with the reason, instead of hiding it.
+
+       Writes are idempotent — a set to a fixed id, a merge, a delete —
+       so sending one twice after a lost acknowledgement does no harm. */
+
+    const OUTBOX_KEY = 'sji_outbox_v1';
+    let outbox = (() => {
+      try { const o = JSON.parse(localStorage.getItem(OUTBOX_KEY) || '[]'); return Array.isArray(o) ? o : []; }
+      catch (e) { return []; }
+    })();
+    const outboxInFlight = {};          // key -> { v, t }
+    let outboxSeq = 0;
+    /* A write the cloud has not answered within this long is sent again.
+       The SDK normally answers the first attempt once it reconnects, but
+       trusting that is how entries were lost, and sending twice is
+       harmless — every write is to a fixed id. */
+    window.OUTBOX_STALE_MS = window.OUTBOX_STALE_MS || 30000;
+
+    function outboxSave() {
+      try { localStorage.setItem(OUTBOX_KEY, JSON.stringify(outbox)); } catch (e) {}
+      if (typeof renderSyncStatus === 'function') renderSyncStatus();
+    }
+
+    /* Server timestamps cannot be stored on the phone as JSON, so they
+       are remembered by field name and put back at the moment of sending. */
+    function renderSyncStatus() {
+      const el = document.getElementById('cloud-status');
+      if (!el) return;
+      const pending = outbox.length;
+      const refused = outbox.filter(e => e.refused).length;
+      const offline = !db || navigator.onLine === false;
+      let colour, dot, text;
+      if (refused) {
+        colour = '#B91C1C'; dot = '';
+        text = '<i class="fa-solid fa-triangle-exclamation text-[10px]"></i>' + refused +
+               (refused === 1 ? ' entry' : ' entries') + ' not saved \u2014 tap';
+      } else if (pending) {
+        colour = '#B45309'; dot = 'animate-pulse';
+        text = '<i class="fa-solid fa-rotate text-[10px]"></i>' + pending +
+               (pending === 1 ? ' entry' : ' entries') + ' waiting to sync' + (offline ? ' (offline)' : '');
+      } else if (!db) {
+        colour = '#B45309'; dot = '';
+        text = 'Offline \u2014 entries are kept on this phone';
+      } else {
+        colour = '#C0392B'; dot = 'animate-pulse';
+        text = 'Live Cloud Sync';
+      }
+      el.style.color = colour;
+      el.innerHTML = (refused || pending ? '' :
+        '<span class="w-1.5 h-1.5 rounded-full ' + dot + '" style="background:' + colour + '"></span>') + text;
+    }
+
+    /* What is waiting, in plain words, with the means to push it again. */
+    function openSyncPanel() {
+      const body = document.getElementById('modal-body');
+      if (!body) return;
+      const label = e => {
+        const d = e.data || {};
+        const what = e.col === 'logs' ? (d.type === 'order' ? 'Order' : d.type === 'payment' ? 'Payment' :
+                     d.type ? d.type.replace(/_/g, ' ') : 'Record change')
+                   : e.col === 'customers' ? 'Buyer' : e.col === 'vendors' ? 'Vendor' : e.col;
+        const who = d.customer || d.name || d.supplier || d.details || '';
+        return (e.op === 'delete' ? 'Delete \u2014 ' : '') + what + (who ? ' \u00b7 ' + who : '') +
+               (d.totalAmount || d.amount ? ' \u00b7 \u20b9' + Number(d.totalAmount || d.amount).toLocaleString('en-IN') : '');
+      };
+      const rows = outbox.map(e =>
+        '<div class="p-2 rounded-xl border ' + (e.refused ? 'border-red-200 bg-red-50' : 'border-amber-200 bg-amber-50') + '">' +
+          '<p class="text-[11px] font-bold text-gray-900">' + jsAttr(label(e)) + '</p>' +
+          '<p class="text-[10px] ' + (e.refused ? 'text-red-800' : 'text-amber-800') + '">' +
+            (e.refused ? 'Refused by the server: ' + jsAttr(e.error || '') : 'Saved on this phone, not yet in the cloud' +
+              (e.tries ? ' \u00b7 ' + e.tries + ' attempt' + (e.tries > 1 ? 's' : '') : '')) + '</p>' +
+          '<p class="text-[9px] text-gray-500">Entered ' + jsAttr(new Date(e.at).toLocaleString('en-IN')) + '</p>' +
+          (e.refused ? '<button onclick="outboxDiscard(\'' + jsAttr(e.key) + '\')" class="mt-1 text-[10px] font-bold text-gray-600 underline">Discard this one</button>' : '') +
+        '</div>').join('');
+      body.innerHTML =
+        '<div class="p-4 space-y-3">' +
+          '<div class="flex justify-between items-center border-b pb-2">' +
+            '<h3 class="font-black text-xs text-[#1A1A1A]"><i class="fa-solid fa-cloud-arrow-up mr-1"></i>Cloud sync</h3>' +
+            '<button onclick="closeModal()" class="text-gray-400"><i class="fa-solid fa-xmark"></i></button>' +
+          '</div>' +
+          (outbox.length
+            ? '<p class="text-[11px] text-gray-600 leading-snug">These are kept safely on this phone and are sent automatically as soon as there is a connection. They will not disappear.</p>' +
+              '<div class="space-y-1.5 max-h-80 overflow-y-auto">' + rows + '</div>' +
+              '<button onclick="outboxFlush(true); setTimeout(openSyncPanel, 2500)" class="w-full py-2 rounded-xl text-xs font-black bg-[#C0392B] text-white">' +
+                '<i class="fa-solid fa-rotate mr-1"></i>Send now</button>'
+            : '<p class="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl p-2.5">' +
+                '<i class="fa-solid fa-circle-check mr-1"></i>Everything entered on this phone is saved in the cloud.</p>') +
+        '</div>';
+      document.getElementById('modal-container').classList.remove('hidden');
+    }
+
+    function outboxDiscard(key) {
+      const e = outbox.find(x => x.key === key);
+      if (!e) return;
+      if (!confirm('Discard this entry? It was never saved to the cloud, so it will be gone for good.')) return;
+      outbox = outbox.filter(x => x.key !== key);
+      outboxSave();
+      openSyncPanel();
+    }
+
+    /* firebase.firestore.FieldValue does not exist when the Firebase
+       library failed to load — which is precisely the no-signal case the
+       outbox is for. Writing a timestamp must not throw there and take
+       the entry down with it, so a stand-in is used and swapped for the
+       real thing when the write is finally sent. */
+    const SERVER_TIME = { __serverTime: true };
+    function serverStamp() {
+      return (typeof firebase !== 'undefined' && firebase.firestore && firebase.firestore.FieldValue)
+        ? firebase.firestore.FieldValue.serverTimestamp() : SERVER_TIME;
+    }
+
+    function cloudPlain(data) {
+      const plain = {}, stamps = [];
+      Object.keys(data || {}).forEach(k => {
+        const v = data[k];
+        const isStamp = v && typeof v === 'object' && (v.__serverTime === true ||
+                        (typeof firebase !== 'undefined' && firebase.firestore &&
+                         typeof firebase.firestore.FieldValue === 'function' &&
+                         v instanceof firebase.firestore.FieldValue));
+        if (isStamp) stamps.push(k);
+        else if (v !== undefined) plain[k] = v;
+      });
+      return { plain: JSON.parse(JSON.stringify(plain)), stamps: stamps };
+    }
+
+    /* The one way anything is written to logs, customers or vendors.
+       op: 'set' (whole record), 'merge' (some fields), 'delete'.
+       Resolves true once confirmed, false if refused, 'queued' if it is
+       still on its way after a few seconds — the caller never waits on a
+       dead connection. */
+    function cloudWrite(col, id, op, data) {
+      id = String(id);
+      const key = col + '/' + id;
+      const { plain, stamps } = cloudPlain(data);
+      const prev = outbox.find(e => e.key === key);
+      let entry;
+      if (op === 'delete') {
+        entry = { key: key, col: col, id: id, op: 'delete', data: null, stamps: [] };
+      } else if (prev && prev.op !== 'delete' && op === 'merge') {
+        /* A change to a record that has not reached the cloud yet folds
+           into the pending write rather than racing it. */
+        entry = { key: key, col: col, id: id, op: prev.op, data: Object.assign({}, prev.data, plain),
+                  stamps: Array.from(new Set((prev.stamps || []).concat(stamps))) };
+      } else {
+        entry = { key: key, col: col, id: id, op: op, data: plain, stamps: stamps };
+      }
+      entry.v = (++outboxSeq) + ':' + Date.now();
+      entry.at = (prev && prev.at) || new Date().toISOString();
+      entry.tries = 0; entry.error = null; entry.refused = false;
+      outbox = outbox.filter(e => e.key !== key).concat([entry]);
+      outboxSave();
+      return outboxSend(key);
+    }
+
+    function outboxSend(key, force) {
+      const e = outbox.find(x => x.key === key);
+      if (!e) return Promise.resolve(true);
+      if (!db) return Promise.resolve('queued');
+      const fl = outboxInFlight[key];
+      if (!force && fl && fl.v === e.v && (Date.now() - fl.t) < window.OUTBOX_STALE_MS) return Promise.resolve('queued');
+      outboxInFlight[key] = { v: e.v, t: Date.now() };
+      const ref = db.collection(e.col).doc(e.id);
+      const payload = Object.assign({}, e.data || {});
+      (e.stamps || []).forEach(f => { payload[f] = firebase.firestore.FieldValue.serverTimestamp(); });
+      let p;
+      try {
+        p = e.op === 'delete' ? ref.delete()
+          : e.op === 'merge' ? ref.set(payload, { merge: true })
+          : ref.set(payload);
+      } catch (err) { p = Promise.reject(err); }
+      const done = p.then(() => {
+        const cur = outbox.find(x => x.key === key);
+        if (cur && cur.v === e.v) { outbox = outbox.filter(x => x.key !== key); outboxSave(); }
+        return true;
+      }, err => {
+        const cur = outbox.find(x => x.key === key);
+        if (cur && cur.v === e.v) {
+          cur.tries = (cur.tries || 0) + 1;
+          cur.error = String((err && (err.code || err.message)) || 'error');
+          /* Refused, as opposed to merely not delivered: retrying alone
+             will not fix these, so they are shown in red. */
+          cur.refused = /permission-denied|invalid-argument|unauthenticated|failed-precondition/.test(cur.error);
+          outboxSave();
+        }
+        return false;
+      }).then(r => { const f = outboxInFlight[key]; if (f && f.v === e.v) delete outboxInFlight[key]; return r; });
+      return Promise.race([done, new Promise(r => setTimeout(() => r('queued'), 6000))]);
+    }
+
+    /* everything: also re-try refused ones (a fresh sign-in can cure a
+       permission problem); otherwise only the ones merely undelivered. */
+    /* everything: sign-in and the "Send now" button — every entry, at
+       once, refused ones included. Otherwise only those merely waiting. */
+    function outboxFlush(everything) {
+      outbox.slice().forEach(e => { if (everything || !e.refused) outboxSend(e.key, !!everything); });
+    }
+
+    /* What the cloud sent, with every write still on its way laid over
+       it — so nothing waiting can be wiped off the screen. */
+    function outboxOverlay(col, list) {
+      const pend = outbox.filter(e => e.col === col);
+      if (!pend.length) return list;
+      const byId = new Map(list.map(x => [String(x.id), x]));
+      pend.forEach(e => {
+        if (e.op === 'delete') { byId.delete(e.id); return; }
+        const cur = byId.get(e.id);
+        if (e.op === 'merge' && cur) byId.set(e.id, Object.assign({}, cur, e.data));
+        else byId.set(e.id, Object.assign({ id: e.id }, e.data));
+      });
+      return Array.from(byId.values());
+    }
+
+    window.addEventListener('online', () => { outboxFlush(false); renderSyncStatus(); });
+    window.addEventListener('offline', () => renderSyncStatus());
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) outboxFlush(false); });
+    setInterval(() => { if (outbox.some(e => !e.refused)) outboxFlush(false); }, 20000);
 
     /* The account customers pay into. Taken from the PNB QR, so what the
        customer's app shows as the payee name matches the account. */
@@ -1235,11 +1475,12 @@
        Two separate things, and mixing them up is how a business ends up
        either overcharging customers or short-paying the department.
 
-       SELLING. Every price on the rate list is the price the customer
-       pays — GST is already inside it. So the invoice does not add
-       anything on top; it splits the figure that is already there.
-       ₹350 becomes ₹333.33 taxable + ₹8.33 CGST + ₹8.33 SGST = ₹350.
-       The customer still pays ₹350.
+       SELLING (from v45). Rates are before GST. An order ticked "Taxable
+       bill" has CGST + SGST added on top: ₹310 + ₹7.75 + ₹7.75 = ₹325.50,
+       billed as ₹326 with a Round Off line. An unticked order is a plain
+       bill with no tax lines. Orders from before v45, and from the shop
+       app, had GST inside the price; their bills still split it out of
+       the figure — see orderGstMode().
 
        BUYING. A vendor's rate is normally quoted before tax, so there
        the GST is added on top and the total is what leaves the bank.
@@ -1336,8 +1577,78 @@
        rounded or negotiated figure that is not exactly qty x rate. When it
        differs from the sum of the lines, the split is scaled to it so the
        tax lines always add up to the amount the customer is asked to pay. */
+    /* Three kinds of sale, decided per order (from v45):
+
+         gstBill === true   GST ADDED ON TOP. The rates are pre-tax; the
+                            bill shows the goods, then CGST and SGST, and
+                            the total is goods + tax, rounded to the rupee
+                            with a Round Off line so it still foots.
+         gstBill === false  PLAIN BILL. No tax lines, titled "Invoice".
+         field absent       Orders made before v45, and orders from the
+                            shop app: prices INCLUDE GST and the tax is
+                            carved out of them, exactly as those bills were
+                            first printed. Never re-priced after the fact. */
+    function orderGstMode(order) {
+      if (order && order.gstBill === true) return 'add';
+      if (order && order.gstBill === false) return 'none';
+      return 'incl';
+    }
+
+    function invoiceTaxAdded(order, items) {
+      const r2 = x => Math.round(x * 100) / 100;
+      const buckets = {};
+      const put = (amt, pct) => {
+        if (!buckets[pct]) buckets[pct] = { pct: pct, taxable: 0 };
+        buckets[pct].taxable += amt;
+      };
+      (items || []).forEach(it => put(Number(it.quantity || 0) * Number(it.rate || 0), gstRateForProduct(it.product)));
+      const extra = r2(Number(order && order.extraCharges || 0));
+      if (extra > 0) {
+        const pcts = Object.keys(buckets).map(Number);
+        put(extra, pcts.length ? Math.max.apply(null, pcts) : GST_OIL);
+      }
+      const byRate = Object.keys(buckets).map(k => {
+        const b = buckets[k];
+        const taxable = r2(b.taxable);
+        const tax = r2(taxable * b.pct / 100);
+        const cgst = r2(tax / 2);
+        return { pct: b.pct, taxable: taxable, cgst: cgst, sgst: r2(tax - cgst) };
+      }).sort((a, b) => b.pct - a.pct);
+      const taxable = r2(byRate.reduce((a, b) => a + b.taxable, 0));
+      const cgst = r2(byRate.reduce((a, b) => a + b.cgst, 0));
+      const sgst = r2(byRate.reduce((a, b) => a + b.sgst, 0));
+      const exact = r2(taxable + cgst + sgst);
+      const total = Math.round(exact);
+      return { mode: 'add', taxable: taxable, cgst: cgst, sgst: sgst,
+               roundOff: r2(total - exact), total: total, byRate: byRate };
+    }
+
     function invoiceTaxFor(order, items) {
+      const mode = orderGstMode(order);
+      const r2m = x => Math.round(x * 100) / 100;
+      if (mode === 'none') {
+        const goods = (items || []).reduce((a, it) => a + Number(it.quantity || 0) * Number(it.rate || 0), 0);
+        const sum = r2m(goods + Number(order && order.extraCharges || 0));
+        const stated = r2m(Number(order && order.totalAmount || 0));
+        return { mode: 'none', taxable: stated > 0 ? stated : sum, cgst: 0, sgst: 0, roundOff: 0,
+                 total: stated > 0 ? stated : sum, byRate: [] };
+      }
+      if (mode === 'add') {
+        const t = invoiceTaxAdded(order, items);
+        const stated = r2m(Number(order && order.totalAmount || 0));
+        /* Saved orders carry exactly this total. A figure that differs was
+           set by hand (a negotiated amount): it is the authority, and the
+           pre-tax value and the tax are worked back out of it. */
+        if (!(stated > 0) || Math.abs(stated - t.total) < 0.5) return t;
+        const k = stated / ((t.taxable + t.cgst + t.sgst) || 1);
+        const sc = x => Math.round(x * k * 100) / 100;
+        const f = footTax({ taxable: sc(t.taxable), cgst: sc(t.cgst), sgst: sc(t.sgst), total: stated,
+          byRate: t.byRate.map(b => ({ pct: b.pct, taxable: sc(b.taxable), cgst: sc(b.cgst), sgst: sc(b.sgst) })) });
+        f.mode = 'add'; f.roundOff = 0;
+        return f;
+      }
       const t = invoiceTax(items);
+      t.mode = 'incl'; t.roundOff = 0;
 
       /* Delivery, packing and labour billed with the goods are part of
          the same supply, so they carry the goods' rate rather than a rate
@@ -1366,10 +1677,17 @@
       if (!(stated > 0) || Math.abs(stated - t.total) < 0.5) return footTax(t);
       const k = stated / (t.total || 1);
       const r2 = x => Math.round(x * k * 100) / 100;
-      return footTax({
+      return Object.assign(footTax({
         taxable: r2(t.taxable), cgst: r2(t.cgst), sgst: r2(t.sgst), total: stated,
         byRate: t.byRate.map(b => ({ pct: b.pct, taxable: r2(b.taxable), cgst: r2(b.cgst), sgst: r2(b.sgst) }))
-      });
+      }), { mode: 'incl', roundOff: 0 });
+    }
+
+    /* Rupees for a bill total: whole rupees as they always were, paise
+       shown only when a figure actually has them. */
+    function inrBill(n) {
+      const v = Math.round(Number(n || 0) * 100) / 100;
+      return Number.isInteger(v) ? v.toLocaleString('en-IN') : inr2(v);
     }
 
     /* ── Buying: GST on top of the vendor's rate ──────────────────────
@@ -1522,56 +1840,61 @@
     ];
 
 
-        /* ── Prices are GST-INCLUSIVE as of 29 Nov 2026 ───────────────────
-       Every oil rate below was raised by 5% from the November card
-       figures, so that the printed price is now the whole amount the
-       customer pays and the GST comes out of it rather than being added
-       on at the bill. Grossed up and rounded to the nearest rupee, half
-       up: 500 -> 525, 115 -> 121.
+        /* ── Rates are BEFORE GST (from v45, December 2026) ─────────────
+       These are the November card figures again. Between 29 Nov and v45
+       every oil rate carried 5% GST inside it; that was undone on request,
+       and GST is now added on top, on the bill, when the order is ticked
+       "Taxable bill". Orders saved before v45 keep the prices they were
+       saved with — an order stores its own rates, so nothing old moves.
 
-       Cake rates are UNCHANGED. Cake leaves as cattle feed and is
-       nil-rated, so there is no tax to build into its price.
+       100 ml bottles (new in v45) are priced at 60% of the 200 ml rate,
+       rounded down to the nearest ₹5, retail and wholesale alike.
 
-       The three agreed buyer cards in CUSTOMER_RATES were NOT touched —
-       a negotiated price is not ours to move. See the note there. */
+       Cake rates are nil-rated cattle feed and were never grossed up.
+       The agreed buyer cards in CUSTOMER_RATES are their own figures. */
 const CATALOG_RATES = {
-      'Groundnut Oil (200 ml)': { name: 'Groundnut Oil (200 ml)', retail: 121, wholesale: 105, unit: 'Bottles' },
-      'Groundnut Oil (500 ml)': { name: 'Groundnut Oil (500 ml)', retail: 179, wholesale: 152, unit: 'Bottles' },
-      'Groundnut Oil (1 ltr)': { name: 'Groundnut Oil (1 ltr)', retail: 326, wholesale: 284, unit: 'Bottles' },
-      'Groundnut Oil (5 ltr)': { name: 'Groundnut Oil (5 ltr)', retail: 1544, wholesale: 1313, unit: 'Bottles' },
-      'Groundnut Oil (Loose)': { name: 'Groundnut Oil (Loose)', retail: 273, wholesale: 252, unit: 'Litres (Ltr)' },
+      'Groundnut Oil (100 ml)': { name: 'Groundnut Oil (100 ml)', retail: 65, wholesale: 60, unit: 'Bottles' },
+      'Groundnut Oil (200 ml)': { name: 'Groundnut Oil (200 ml)', retail: 115, wholesale: 100, unit: 'Bottles' },
+      'Groundnut Oil (500 ml)': { name: 'Groundnut Oil (500 ml)', retail: 170, wholesale: 145, unit: 'Bottles' },
+      'Groundnut Oil (1 ltr)': { name: 'Groundnut Oil (1 ltr)', retail: 310, wholesale: 270, unit: 'Bottles' },
+      'Groundnut Oil (5 ltr)': { name: 'Groundnut Oil (5 ltr)', retail: 1470, wholesale: 1250, unit: 'Bottles' },
+      'Groundnut Oil (Loose)': { name: 'Groundnut Oil (Loose)', retail: 260, wholesale: 240, unit: 'Litres (Ltr)' },
       'Groundnut Cake (Loose)': { name: 'Groundnut Cake (Loose)', retail: 45, wholesale: 40, unit: 'Kg' },
       'Groundnut Cake (50 Kg Bag)': { name: 'Groundnut Cake (50 Kg Bag)', retail: 2200, wholesale: 2000, unit: 'Bags (50Kg)' },
 
-      'Sunflower Oil (200 ml)': { name: 'Sunflower Oil (200 ml)', retail: 137, wholesale: 126, unit: 'Bottles' },
-      'Sunflower Oil (500 ml)': { name: 'Sunflower Oil (500 ml)', retail: 200, wholesale: 184, unit: 'Bottles' },
-      'Sunflower Oil (1 ltr)': { name: 'Sunflower Oil (1 ltr)', retail: 368, wholesale: 336, unit: 'Bottles' },
-      'Sunflower Oil (5 ltr)': { name: 'Sunflower Oil (5 ltr)', retail: 1743, wholesale: 1575, unit: 'Bottles' },
-      'Sunflower Oil (Loose)': { name: 'Sunflower Oil (Loose)', retail: 326, wholesale: 305, unit: 'Litres (Ltr)' },
+      'Sunflower Oil (100 ml)': { name: 'Sunflower Oil (100 ml)', retail: 75, wholesale: 70, unit: 'Bottles' },
+      'Sunflower Oil (200 ml)': { name: 'Sunflower Oil (200 ml)', retail: 130, wholesale: 120, unit: 'Bottles' },
+      'Sunflower Oil (500 ml)': { name: 'Sunflower Oil (500 ml)', retail: 190, wholesale: 175, unit: 'Bottles' },
+      'Sunflower Oil (1 ltr)': { name: 'Sunflower Oil (1 ltr)', retail: 350, wholesale: 320, unit: 'Bottles' },
+      'Sunflower Oil (5 ltr)': { name: 'Sunflower Oil (5 ltr)', retail: 1660, wholesale: 1500, unit: 'Bottles' },
+      'Sunflower Oil (Loose)': { name: 'Sunflower Oil (Loose)', retail: 310, wholesale: 290, unit: 'Litres (Ltr)' },
       'Sunflower Cake (Loose)': { name: 'Sunflower Cake (Loose)', retail: 35, wholesale: 30, unit: 'Kg' },
       'Sunflower Cake (50 Kg Bag)': { name: 'Sunflower Cake (50 Kg Bag)', retail: 1700, wholesale: 1500, unit: 'Bags (50Kg)' },
 
-      'Safflower Oil (200 ml)': { name: 'Safflower Oil (200 ml)', retail: 147, wholesale: 137, unit: 'Bottles' },
-      'Safflower Oil (500 ml)': { name: 'Safflower Oil (500 ml)', retail: 215, wholesale: 200, unit: 'Bottles' },
-      'Safflower Oil (1 ltr)': { name: 'Safflower Oil (1 ltr)', retail: 399, wholesale: 368, unit: 'Bottles' },
-      'Safflower Oil (5 ltr)': { name: 'Safflower Oil (5 ltr)', retail: 1895, wholesale: 1785, unit: 'Bottles' },
-      'Safflower Oil (Loose)': { name: 'Safflower Oil (Loose)', retail: 368, wholesale: 336, unit: 'Litres (Ltr)' },
+      'Safflower Oil (100 ml)': { name: 'Safflower Oil (100 ml)', retail: 80, wholesale: 75, unit: 'Bottles' },
+      'Safflower Oil (200 ml)': { name: 'Safflower Oil (200 ml)', retail: 140, wholesale: 130, unit: 'Bottles' },
+      'Safflower Oil (500 ml)': { name: 'Safflower Oil (500 ml)', retail: 205, wholesale: 190, unit: 'Bottles' },
+      'Safflower Oil (1 ltr)': { name: 'Safflower Oil (1 ltr)', retail: 380, wholesale: 350, unit: 'Bottles' },
+      'Safflower Oil (5 ltr)': { name: 'Safflower Oil (5 ltr)', retail: 1805, wholesale: 1700, unit: 'Bottles' },
+      'Safflower Oil (Loose)': { name: 'Safflower Oil (Loose)', retail: 350, wholesale: 320, unit: 'Litres (Ltr)' },
       'Safflower Cake (Loose)': { name: 'Safflower Cake (Loose)', retail: 32, wholesale: 28, unit: 'Kg' },
       'Safflower Cake (50 Kg Bag)': { name: 'Safflower Cake (50 Kg Bag)', retail: 1550, wholesale: 1350, unit: 'Bags (50Kg)' },
 
-      'Mustard Oil (200 ml)': { name: 'Mustard Oil (200 ml)', retail: 131, wholesale: 121, unit: 'Bottles' },
-      'Mustard Oil (500 ml)': { name: 'Mustard Oil (500 ml)', retail: 189, wholesale: 173, unit: 'Bottles' },
-      'Mustard Oil (1 ltr)': { name: 'Mustard Oil (1 ltr)', retail: 352, wholesale: 320, unit: 'Bottles' },
-      'Mustard Oil (5 ltr)': { name: 'Mustard Oil (5 ltr)', retail: 1670, wholesale: 1460, unit: 'Bottles' },
-      'Mustard Oil (Loose)': { name: 'Mustard Oil (Loose)', retail: 305, wholesale: 273, unit: 'Litres (Ltr)' },
+      'Mustard Oil (100 ml)': { name: 'Mustard Oil (100 ml)', retail: 75, wholesale: 65, unit: 'Bottles' },
+      'Mustard Oil (200 ml)': { name: 'Mustard Oil (200 ml)', retail: 125, wholesale: 115, unit: 'Bottles' },
+      'Mustard Oil (500 ml)': { name: 'Mustard Oil (500 ml)', retail: 180, wholesale: 165, unit: 'Bottles' },
+      'Mustard Oil (1 ltr)': { name: 'Mustard Oil (1 ltr)', retail: 335, wholesale: 305, unit: 'Bottles' },
+      'Mustard Oil (5 ltr)': { name: 'Mustard Oil (5 ltr)', retail: 1590, wholesale: 1390, unit: 'Bottles' },
+      'Mustard Oil (Loose)': { name: 'Mustard Oil (Loose)', retail: 290, wholesale: 260, unit: 'Litres (Ltr)' },
       'Mustard Cake (Loose)': { name: 'Mustard Cake (Loose)', retail: 36, wholesale: 32, unit: 'Kg' },
       'Mustard Cake (50 Kg Bag)': { name: 'Mustard Cake (50 Kg Bag)', retail: 1750, wholesale: 1550, unit: 'Bags (50Kg)' },
 
-      'Coconut Oil (200 ml)': { name: 'Coconut Oil (200 ml)', retail: 189, wholesale: 173, unit: 'Bottles' },
-      'Coconut Oil (500 ml)': { name: 'Coconut Oil (500 ml)', retail: 278, wholesale: 247, unit: 'Bottles' },
-      'Coconut Oil (1 ltr)': { name: 'Coconut Oil (1 ltr)', retail: 509, wholesale: 457, unit: 'Bottles' },
-      'Coconut Oil (5 ltr)': { name: 'Coconut Oil (5 ltr)', retail: 2415, wholesale: 2153, unit: 'Bottles' },
-      'Coconut Oil (Loose)': { name: 'Coconut Oil (Loose)', retail: 462, wholesale: 420, unit: 'Litres (Ltr)' },
+      'Coconut Oil (100 ml)': { name: 'Coconut Oil (100 ml)', retail: 105, wholesale: 95, unit: 'Bottles' },
+      'Coconut Oil (200 ml)': { name: 'Coconut Oil (200 ml)', retail: 180, wholesale: 165, unit: 'Bottles' },
+      'Coconut Oil (500 ml)': { name: 'Coconut Oil (500 ml)', retail: 265, wholesale: 235, unit: 'Bottles' },
+      'Coconut Oil (1 ltr)': { name: 'Coconut Oil (1 ltr)', retail: 485, wholesale: 435, unit: 'Bottles' },
+      'Coconut Oil (5 ltr)': { name: 'Coconut Oil (5 ltr)', retail: 2300, wholesale: 2050, unit: 'Bottles' },
+      'Coconut Oil (Loose)': { name: 'Coconut Oil (Loose)', retail: 440, wholesale: 400, unit: 'Litres (Ltr)' },
       'Coconut Cake (Loose)': { name: 'Coconut Cake (Loose)', retail: 42, wholesale: 38, unit: 'Kg' },
       'Coconut Cake (50 Kg Bag)': { name: 'Coconut Cake (50 Kg Bag)', retail: 2050, wholesale: 1850, unit: 'Bags (50Kg)' },
 
@@ -1583,19 +1906,21 @@ const CATALOG_RATES = {
          standing. Worth a look: five 1 ltr bottles at the new wholesale
          rate come to 2400, so a trade buyer paying 1750 for the same oil
          in a can is getting it 27% cheaper by changing the packing. */
-      'Sesame Oil (200 ml)': { name: 'Sesame Oil (200 ml)', retail: 200, wholesale: 189, unit: 'Bottles' },
-      'Sesame Oil (500 ml)': { name: 'Sesame Oil (500 ml)', retail: 289, wholesale: 273, unit: 'Bottles' },
-      'Sesame Oil (1 ltr)': { name: 'Sesame Oil (1 ltr)', retail: 525, wholesale: 504, unit: 'Bottles' },
-      'Sesame Oil (5 ltr)': { name: 'Sesame Oil (5 ltr)', retail: 2494, wholesale: 1838, unit: 'Bottles' },
-      'Sesame Oil (Loose)': { name: 'Sesame Oil (Loose)', retail: 399, wholesale: 357, unit: 'Litres (Ltr)' },
+      'Sesame Oil (100 ml)': { name: 'Sesame Oil (100 ml)', retail: 110, wholesale: 105, unit: 'Bottles' },
+      'Sesame Oil (200 ml)': { name: 'Sesame Oil (200 ml)', retail: 190, wholesale: 180, unit: 'Bottles' },
+      'Sesame Oil (500 ml)': { name: 'Sesame Oil (500 ml)', retail: 275, wholesale: 260, unit: 'Bottles' },
+      'Sesame Oil (1 ltr)': { name: 'Sesame Oil (1 ltr)', retail: 500, wholesale: 480, unit: 'Bottles' },
+      'Sesame Oil (5 ltr)': { name: 'Sesame Oil (5 ltr)', retail: 2375, wholesale: 1750, unit: 'Bottles' },
+      'Sesame Oil (Loose)': { name: 'Sesame Oil (Loose)', retail: 380, wholesale: 340, unit: 'Litres (Ltr)' },
       'Sesame Cake (Loose)': { name: 'Sesame Cake (Loose)', retail: 40, wholesale: 35, unit: 'Kg' },
       'Sesame Cake (50 Kg Bag)': { name: 'Sesame Cake (50 Kg Bag)', retail: 1950, wholesale: 1700, unit: 'Bags (50Kg)' },
 
-      'Flaxseed Oil (200 ml)': { name: 'Flaxseed Oil (200 ml)', retail: 152, wholesale: 137, unit: 'Bottles' },
-      'Flaxseed Oil (500 ml)': { name: 'Flaxseed Oil (500 ml)', retail: 221, wholesale: 205, unit: 'Bottles' },
-      'Flaxseed Oil (1 ltr)': { name: 'Flaxseed Oil (1 ltr)', retail: 404, wholesale: 373, unit: 'Bottles' },
-      'Flaxseed Oil (5 ltr)': { name: 'Flaxseed Oil (5 ltr)', retail: 1916, wholesale: 1628, unit: 'Bottles' },
-      'Flaxseed Oil (Loose)': { name: 'Flaxseed Oil (Loose)', retail: 336, wholesale: 315, unit: 'Litres (Ltr)' },
+      'Flaxseed Oil (100 ml)': { name: 'Flaxseed Oil (100 ml)', retail: 85, wholesale: 75, unit: 'Bottles' },
+      'Flaxseed Oil (200 ml)': { name: 'Flaxseed Oil (200 ml)', retail: 145, wholesale: 130, unit: 'Bottles' },
+      'Flaxseed Oil (500 ml)': { name: 'Flaxseed Oil (500 ml)', retail: 210, wholesale: 195, unit: 'Bottles' },
+      'Flaxseed Oil (1 ltr)': { name: 'Flaxseed Oil (1 ltr)', retail: 385, wholesale: 355, unit: 'Bottles' },
+      'Flaxseed Oil (5 ltr)': { name: 'Flaxseed Oil (5 ltr)', retail: 1825, wholesale: 1550, unit: 'Bottles' },
+      'Flaxseed Oil (Loose)': { name: 'Flaxseed Oil (Loose)', retail: 320, wholesale: 300, unit: 'Litres (Ltr)' },
       'Flaxseed Cake (Loose)': { name: 'Flaxseed Cake (Loose)', retail: 35, wholesale: 30, unit: 'Kg' },
       'Flaxseed Cake (50 Kg Bag)': { name: 'Flaxseed Cake (50 Kg Bag)', retail: 1700, wholesale: 1450, unit: 'Bags (50Kg)' },
 
@@ -1610,11 +1935,13 @@ const CATALOG_RATES = {
          almond order and nobody would notice. Send the three wholesale rates
          and these change in a minute.
 
-         No 100 ml, no 5 L, no loose and no cake listed — you did not give
-         rates for them, so they are not offered rather than offered wrong. */
-      'Almond Oil (200 ml)': { name: 'Almond Oil (200 ml)', retail: 557,  wholesale: 557,  unit: 'Bottles' },
-      'Almond Oil (500 ml)': { name: 'Almond Oil (500 ml)', retail: 1292, wholesale: 1292, unit: 'Bottles' },
-      'Almond Oil (1 ltr)':  { name: 'Almond Oil (1 ltr)',  retail: 2436, wholesale: 2436, unit: 'Bottles' }
+         100 ml follows the 60%-of-200 ml rule used for every oil. No 5 L,
+         no loose and no cake listed — you did not give rates for them, so
+         they are not offered rather than offered wrong. */
+      'Almond Oil (100 ml)':  { name: 'Almond Oil (100 ml)',  retail: 315, wholesale: 315, unit: 'Bottles' },
+      'Almond Oil (200 ml)': { name: 'Almond Oil (200 ml)', retail: 530,  wholesale: 530,  unit: 'Bottles' },
+      'Almond Oil (500 ml)': { name: 'Almond Oil (500 ml)', retail: 1230, wholesale: 1230, unit: 'Bottles' },
+      'Almond Oil (1 ltr)':  { name: 'Almond Oil (1 ltr)',  retail: 2320, wholesale: 2320, unit: 'Bottles' }
     };
 
     let logs = [];
@@ -1974,12 +2301,18 @@ const CATALOG_RATES = {
     function startFirestoreListeners(){
       if (sjiListenersStarted) return;
       sjiListenersStarted = true;
+      /* Signed in: whatever was saved on this phone and never confirmed —
+         yesterday's entries made with no signal included — goes now. */
+      outboxFlush(true);
       if (db) {
         try {
           db.collection('logs').onSnapshot(snap => {
             if (snap) {
-              const remoteLogs = [];
+              let remoteLogs = [];
               snap.forEach(doc => remoteLogs.push({ id: doc.id, ...doc.data() }));
+              /* Never let the cloud's copy wipe an entry that is still on
+                 its way to it — the cause of entries disappearing. */
+              remoteLogs = outboxOverlay('logs', remoteLogs);
               remoteLogs.sort((a,b) => (b.date || '').localeCompare(a.date || ''));
               if (remoteLogs.length > 0) {
                 logs = remoteLogs;
@@ -1993,8 +2326,9 @@ const CATALOG_RATES = {
 
           db.collection('customers').onSnapshot(snap => {
             if (snap) {
-              const remoteCust = [];
+              let remoteCust = [];
               snap.forEach(doc => remoteCust.push({ id: doc.id, ...doc.data() }));
+              remoteCust = outboxOverlay('customers', remoteCust);
               if (remoteCust.length > 0) {
                 customers = remoteCust;
                 localStorage.setItem('sji_customers_v35', JSON.stringify(customers));
@@ -2026,8 +2360,9 @@ const CATALOG_RATES = {
 
           db.collection('vendors').onSnapshot(snap => {
             if (snap) {
-              const remote = [];
+              let remote = [];
               snap.forEach(doc => remote.push({ id: doc.id, ...doc.data() }));
+              remote = outboxOverlay('vendors', remote);
               if (remote.length > 0) {
                 vendors = remote;
                 localStorage.setItem('sji_vendors_v35', JSON.stringify(vendors));
@@ -2124,6 +2459,7 @@ const CATALOG_RATES = {
         else if (p.includes('1 ltr')) oilLtr = qty * 1;
         else if (p.includes('500 ml')) oilLtr = qty * 0.5;
         else if (p.includes('200 ml')) oilLtr = qty * 0.2;
+        else if (p.includes('100 ml')) oilLtr = qty * 0.1;
         else oilLtr = (unit === 'Kg') ? qty / 0.91 : qty;
       } else if (p.includes('cake')) {
         if (p.includes('50 kg')) cakeKg = qty * 50;
@@ -2252,6 +2588,7 @@ const CATALOG_RATES = {
     const pkgStockHolder = {};
 
     function renderAll() {
+      if (typeof renderSyncStatus === 'function') renderSyncStatus();
       const seedInward = {}, seedCrushed = {};
       const oilProduced = {}, oilInward = {}, oilSold = {}, oilPending = {};
       const cakeProduced = {}, cakeSold = {}, cakePending = {};
@@ -2838,9 +3175,9 @@ const CATALOG_RATES = {
       localStorage.setItem('sji_logs_v35', JSON.stringify(logs));
       renderAll();
 
-      if (db) {
+      /* outbox: queued even with no connection */ {
         try {
-          await db.collection('logs').doc(id).update({
+          await cloudWrite('logs', id, 'merge', {
             paymentVerified:   newStatus,
             paymentVerifiedBy: newStatus ? who : null,
             paymentVerifiedAt: stamp
@@ -3285,9 +3622,9 @@ const CATALOG_RATES = {
       localStorage.setItem('sji_logs_v35', JSON.stringify(logs));
       renderAll();
 
-      if (db) {
+      /* outbox: queued even with no connection */ {
         try {
-          await db.collection('logs').doc(id).delete();
+          await cloudWrite('logs', id, 'delete');
         } catch (e) {
           console.warn("Delete cloud error:", e);
         }
@@ -3340,7 +3677,7 @@ const CATALOG_RATES = {
                 </p>
               </div>
               <div class="text-right whitespace-nowrap">
-                <span class="inline-block bg-gray-900 text-white text-[9px] sm:text-[10px] font-extrabold px-2 py-0.5 rounded tracking-wider uppercase">Tax Invoice</span>
+                <span class="inline-block bg-gray-900 text-white text-[9px] sm:text-[10px] font-extrabold px-2 py-0.5 rounded tracking-wider uppercase">${tax.mode === 'none' ? 'Invoice' : 'Tax Invoice'}</span>
                 <p class="text-[10px] sm:text-[11px] font-black text-gray-900 mt-1">#${invoiceNum}</p>
                 <p class="text-[9px] sm:text-[10px] text-gray-500">Date: ${order.date}</p>
               </div>
@@ -3389,10 +3726,10 @@ const CATALOG_RATES = {
                     <td colspan="4" class="px-2 sm:px-2.5 pt-2 pb-0.5 text-right text-[10px] sm:text-[11px] font-bold">${jsAttr(order.extraNote || 'Other charges')}:</td>
                     <td class="px-2 sm:px-2.5 pt-2 pb-0.5 text-right text-[10px] sm:text-[11px] font-bold">₹${inr2(order.extraCharges)}</td>
                   </tr>` : ''}
-                <tr class="text-gray-700">
+                ${tax.mode === 'none' ? '' : `<tr class="text-gray-700">
                   <td colspan="4" class="px-2 sm:px-2.5 pt-2 pb-0.5 text-right uppercase text-[9px] sm:text-[10px] font-extrabold">Taxable Value:</td>
                   <td class="px-2 sm:px-2.5 pt-2 pb-0.5 text-right text-[10px] sm:text-[11px] font-bold">₹${inr2(tax.taxable)}</td>
-                </tr>
+                </tr>`}
                 ${tax.byRate.filter(b => b.pct > 0).map(b => `
                   <tr class="text-gray-700">
                     <td colspan="4" class="px-2 sm:px-2.5 py-0.5 text-right uppercase text-[9px] sm:text-[10px] font-extrabold">CGST @ ${b.pct / 2}%:</td>
@@ -3402,13 +3739,18 @@ const CATALOG_RATES = {
                     <td colspan="4" class="px-2 sm:px-2.5 py-0.5 text-right uppercase text-[9px] sm:text-[10px] font-extrabold">SGST @ ${b.pct / 2}%:</td>
                     <td class="px-2 sm:px-2.5 py-0.5 text-right text-[10px] sm:text-[11px] font-bold">₹${inr2(b.sgst)}</td>
                   </tr>`).join('')}
+                ${tax.roundOff ? `
+                  <tr class="text-gray-700">
+                    <td colspan="4" class="px-2 sm:px-2.5 py-0.5 text-right uppercase text-[9px] sm:text-[10px] font-extrabold">Round Off:</td>
+                    <td class="px-2 sm:px-2.5 py-0.5 text-right text-[10px] sm:text-[11px] font-bold">${tax.roundOff > 0 ? '+' : '\u2212'}₹${inr2(Math.abs(tax.roundOff))}</td>
+                  </tr>` : ''}
                 ${tax.byRate.some(b => b.pct === 0) ? `
                   <tr class="text-gray-500">
                     <td colspan="5" class="px-2 sm:px-2.5 py-0.5 text-right text-[9px] italic">Nil-rated items included (oil cake \u2014 cattle feed)</td>
                   </tr>` : ''}
                 <tr class="border-t border-gray-300">
                   <td colspan="4" class="p-2 sm:p-2.5 text-right uppercase text-[10px] sm:text-[11px]">Total Invoice Value:</td>
-                  <td class="p-2 sm:p-2.5 text-right text-xs sm:text-sm font-black text-[#C0392B]">₹${totalAmt.toLocaleString('en-IN')}</td>
+                  <td class="p-2 sm:p-2.5 text-right text-xs sm:text-sm font-black text-[#C0392B]">₹${inrBill(totalAmt)}</td>
                 </tr>
               </tfoot>
             </table>
@@ -3436,7 +3778,7 @@ const CATALOG_RATES = {
               <div class="text-right sm:border-l sm:border-gray-200 sm:pl-3 w-full sm:w-auto flex justify-between sm:block items-center">
                 <div>
                   <p class="text-[9px] font-bold text-gray-500 uppercase">Amount Payable</p>
-                  <p class="text-sm font-black text-[#C0392B]">₹${totalAmt.toLocaleString()}</p>
+                  <p class="text-sm font-black text-[#C0392B]">₹${inrBill(totalAmt)}</p>
                 </div>
                 <p class="text-[8px] text-gray-400 mt-1 hidden sm:block">Instant Bank Confirmation</p>
               </div>
@@ -3464,7 +3806,7 @@ const CATALOG_RATES = {
                  The image is the one that actually behaves on a phone: it opens
                  in the gallery, previews in the chat before sending, and needs
                  no reader app at the other end. -->
-            <p class="text-[9px] font-extrabold uppercase tracking-wider text-gray-400">Download Tax Invoice</p>
+            <p class="text-[9px] font-extrabold uppercase tracking-wider text-gray-400">Download ${tax.mode === 'none' ? 'Invoice' : 'Tax Invoice'}</p>
             <div class="grid grid-cols-1 gap-2">
               <button type="button" onclick="downloadInvoiceImageDirect('${id}')" id="btn-save-img" class="py-2.5 rounded-xl text-xs sm:text-sm font-black bg-gray-900 hover:bg-gray-800 text-white flex items-center justify-center gap-2 shadow-md hover:shadow-lg transition">
                 <i class="fa-solid fa-image text-sm"></i> <span>Download Image</span>
@@ -3644,21 +3986,24 @@ const CATALOG_RATES = {
         `• *${it.product}*: ${it.quantity} ${it.unit} @ ₹${Number(it.rate).toLocaleString()} = *₹${(Number(it.quantity) * Number(it.rate)).toLocaleString()}*`
       ).join('\n');
 
-      /* Prices already include GST, so these lines break the total down
-         rather than adding to it. */
+      /* On a GST-added bill these lines build up to the total; on an older
+         bill whose prices included GST they break it down; a plain bill
+         has none. */
       const waTax = invoiceTaxFor(order, items);
-      const taxLines =
+      const taxLines = waTax.mode === 'none' ? '' :
         `_Taxable Value: ₹${inr2(waTax.taxable)}_\n` +
         waTax.byRate.filter(b => b.pct > 0).map(b =>
           `_CGST @ ${b.pct / 2}%: ₹${inr2(b.cgst)}_\n_SGST @ ${b.pct / 2}%: ₹${inr2(b.sgst)}_\n`
         ).join('') +
+        (waTax.roundOff ? `_Round Off: ${waTax.roundOff > 0 ? '+' : '−'}₹${inr2(Math.abs(waTax.roundOff))}_\n` : '') +
         (waTax.byRate.some(b => b.pct === 0) ? `_Nil-rated items included (oil cake — cattle feed)_\n` : '');
+      const waTitle = waTax.mode === 'none' ? 'INVOICE' : 'TAX INVOICE';
 
       const extraLine = Number(order.extraCharges || 0) > 0
         ? `\n*${order.extraNote || 'Other charges'}: ₹${inr2(order.extraCharges)}*\n`
         : '';
 
-      const msg = `🧾 *TAX INVOICE — SHRI JAGDAMBA INDUSTRY*\n_100% Pure & Unrefined Cold Pressed Edible Oils_\n━━━━━━━━━━━━━━━━━━━━\n*Invoice No:* #${invoiceNum}\n*Date:* ${order.date || ''}\n*Customer:* ${order.customer || 'Buyer'}\n${order.city ? `*Delivery Area:* ${order.city}\n` : ''}${phone ? `*Mobile:* ${phone}\n` : ''}━━━━━━━━━━━━━━━━━━━━\n*ITEMS ORDERED:*\n${itemLines}\n\n━━━━━━━━━━━━━━━━━━━━${extraLine}\n${taxLines}*TOTAL INVOICE VALUE: ₹${totalAmt.toLocaleString('en-IN')}*\n*Delivery Status:* ${order.delivered ? '✅ Delivered' : '⏳ Pending Delivery'}\n\n━━━━━━━━━━━━━━━━━━━━\n💳 *PAY VIA UPI (Scan / Click Link):*\n• UPI ID: \`${SJI_UPI_VPA}\`\n• Merchant: *SHRI JAGDAMBA INDUSTRY*\n• UPI Pay Link: ${upiUri}\n\n━━━━━━━━━━━━━━━━━━━━\n_Thank you for choosing Nuova Cold Pressed Oils!_\n📞 Contact: +91 9763728630 / 9540413330\n📍 Uruli Devachi, Pune - 412308`;
+      const msg = `🧾 *${waTitle} — SHRI JAGDAMBA INDUSTRY*\n_100% Pure & Unrefined Cold Pressed Edible Oils_\n━━━━━━━━━━━━━━━━━━━━\n*Invoice No:* #${invoiceNum}\n*Date:* ${order.date || ''}\n*Customer:* ${order.customer || 'Buyer'}\n${order.city ? `*Delivery Area:* ${order.city}\n` : ''}${phone ? `*Mobile:* ${phone}\n` : ''}━━━━━━━━━━━━━━━━━━━━\n*ITEMS ORDERED:*\n${itemLines}\n\n━━━━━━━━━━━━━━━━━━━━${extraLine}\n${taxLines}*TOTAL INVOICE VALUE: ₹${inrBill(totalAmt)}*\n*Delivery Status:* ${order.delivered ? '✅ Delivered' : '⏳ Pending Delivery'}\n\n━━━━━━━━━━━━━━━━━━━━\n💳 *PAY VIA UPI (Scan / Click Link):*\n• UPI ID: \`${SJI_UPI_VPA}\`\n• Merchant: *SHRI JAGDAMBA INDUSTRY*\n• UPI Pay Link: ${upiUri}\n\n━━━━━━━━━━━━━━━━━━━━\n_Thank you for choosing Nuova Cold Pressed Oils!_\n📞 Contact: +91 9763728630 / 9540413330\n📍 Uruli Devachi, Pune - 412308`;
 
       // Clean phone number (extract digits)
       let cleanPhone = String(phone || '').replace(/\D/g, '');
@@ -3940,7 +4285,7 @@ const CATALOG_RATES = {
       doc.setFont("helvetica", "bold");
       doc.setFontSize(9);
       doc.setTextColor(255, 255, 255);
-      doc.text("TAX INVOICE", 172, 25, { align: 'center' });
+      doc.text(orderGstMode(order) === 'none' ? "INVOICE" : "TAX INVOICE", 172, 25, { align: 'center' });
 
       doc.setFontSize(8.5);
       doc.setTextColor(26, 26, 26);
@@ -3973,8 +4318,9 @@ const CATALOG_RATES = {
       // Items Table
       const tableEndY = drawInvoiceItemsTable(doc, items, 72);
 
-      /* Tax summary, above the total box. Prices are GST-inclusive, so
-         these lines break the total down rather than adding to it. */
+      /* Tax summary, above the total box: built up to the total on a
+         GST-added bill, broken out of it on an older inclusive one, and
+         absent on a plain bill. */
       const pdfTax = invoiceTaxFor(order, items);
       let taxY = tableEndY + 5;
       if (Number(order.extraCharges || 0) > 0) {
@@ -3993,11 +4339,16 @@ const CATALOG_RATES = {
         doc.text('Rs. ' + inr2(val), 192, taxY, { align: 'right' });
         taxY += 4;
       };
-      taxRow('Taxable Value:', pdfTax.taxable);
+      if (pdfTax.mode !== 'none') taxRow('Taxable Value:', pdfTax.taxable);
       pdfTax.byRate.filter(b => b.pct > 0).forEach(b => {
         taxRow('CGST @ ' + (b.pct / 2) + '%:', b.cgst);
         taxRow('SGST @ ' + (b.pct / 2) + '%:', b.sgst);
       });
+      if (pdfTax.roundOff) {
+        doc.text('Round Off:', 160, taxY, { align: 'right' });
+        doc.text((pdfTax.roundOff > 0 ? '+' : '-') + 'Rs. ' + inr2(Math.abs(pdfTax.roundOff)), 192, taxY, { align: 'right' });
+        taxY += 4;
+      }
       if (pdfTax.byRate.some(b => b.pct === 0)) {
         doc.setFontSize(6.5);
         doc.text('Nil-rated items included (oil cake - cattle feed)', 192, taxY, { align: 'right' });
@@ -4017,7 +4368,7 @@ const CATALOG_RATES = {
       doc.setTextColor(192, 57, 43);
       doc.text("TOTAL INVOICE VALUE:", 123, finalY + 6.5);
       doc.setFontSize(11);
-      doc.text(`Rs. ${totalAmt.toLocaleString('en-IN')}`, 192, finalY + 6.5, { align: 'right' });
+      doc.text(`Rs. ${inrBill(totalAmt)}`, 192, finalY + 6.5, { align: 'right' });
 
       // UPI Payment Section (with QR code when available)
       const payY = finalY + 16;
@@ -4220,8 +4571,13 @@ const CATALOG_RATES = {
       const capExtra = Number(order.extraCharges || 0) > 0
         ? `\n*${order.extraNote || 'Other charges'}: ₹${inr2(order.extraCharges)}*`
         : '';
+      const capTax = invoiceTaxFor(order, items);
+      const capGst = (capTax.mode === 'add' && (capTax.cgst + capTax.sgst) > 0)
+        ? `\n_GST (CGST + SGST): ₹${inr2(capTax.cgst + capTax.sgst)}_` +
+          (capTax.roundOff ? `\n_Round Off: ${capTax.roundOff > 0 ? '+' : '−'}₹${inr2(Math.abs(capTax.roundOff))}_` : '')
+        : '';
 
-      const caption = `🧾 *TAX INVOICE #${invoiceNum}*\n*SHRI JAGDAMBA INDUSTRY*\n_100% Pure & Unrefined Cold Pressed Edible Oils_\n━━━━━━━━━━━━━━━━━━━━\n*Customer:* ${order.customer || 'Buyer'}\n*Date:* ${order.date || ''}\n\n${itemLines}${capExtra}\n\n*TOTAL INVOICE VALUE: ₹${totalAmt.toLocaleString('en-IN')}*\n━━━━━━━━━━━━━━━━━━━━\n💳 *Pay via UPI:* ${SJI_UPI_VPA}\n${upiUri}\n\n_Thank you for choosing Nuova Cold Pressed Oils!_\n📞 +91 9763728630 / 9540413330`;
+      const caption = `🧾 *${capTax.mode === 'none' ? 'INVOICE' : 'TAX INVOICE'} #${invoiceNum}*\n*SHRI JAGDAMBA INDUSTRY*\n_100% Pure & Unrefined Cold Pressed Edible Oils_\n━━━━━━━━━━━━━━━━━━━━\n*Customer:* ${order.customer || 'Buyer'}\n*Date:* ${order.date || ''}\n\n${itemLines}${capExtra}${capGst}\n\n*TOTAL INVOICE VALUE: ₹${inrBill(totalAmt)}*\n━━━━━━━━━━━━━━━━━━━━\n💳 *Pay via UPI:* ${SJI_UPI_VPA}\n${upiUri}\n\n_Thank you for choosing Nuova Cold Pressed Oils!_\n📞 +91 9763728630 / 9540413330`;
 
       return { order, invoiceNum, totalAmt, cleanPhone, caption };
     }
@@ -4251,7 +4607,7 @@ const CATALOG_RATES = {
       // 1) Native share sheet WITH the file attached (Android / iOS / Chrome desktop over https)
       if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
         try {
-          await navigator.share({ files: [file], title: `Tax Invoice #${invoiceNum}`, text: caption });
+          await navigator.share({ files: [file], title: `Invoice #${invoiceNum}`, text: caption });
           restoreBtn(btn);
           return;
         } catch (err) {
@@ -4376,19 +4732,18 @@ const CATALOG_RATES = {
       renderAll();
 
       let failed = 0;
-      if (db) {
-        try { await db.collection('logs').doc(markerId).set(marker); }
-        catch (e) { failed++; }
-        for (const id of doomedIds) {
-          try { await db.collection('logs').doc(String(id)).delete(); }
-          catch (e) { failed++; }
-        }
+      /* All at once through the outbox. With no signal they wait on the
+         phone and go when it returns, rather than each holding the screen. */
+      {
+        const results = await Promise.all([cloudWrite('logs', markerId, 'set', marker)]
+          .concat(doomedIds.map(id => cloudWrite('logs', String(id), 'delete'))));
+        failed = results.filter(r => r === false).length;
       }
 
       if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fa-solid fa-box-open mr-1"></i>Clear bottle & box stock'; }
       alert(failed
-        ? 'Bottle and box stock was cleared on this phone, but ' + failed +
-          ' change(s) did not reach the cloud. Open the app again with a signal to finish.'
+        ? 'Bottle and box stock was cleared, but the server refused ' + failed +
+          ' change(s). Tap the sync status at the top to see them.'
         : 'Bottle and box stock cleared. Counting starts from ' + today + '.');
     }
 
@@ -4508,22 +4863,11 @@ const CATALOG_RATES = {
       renderAll();
 
       let failed = 0;
-      if (db) {
-        try {
-          await db.collection('logs').doc(markerId).set(
-            Object.assign({}, marker, { createdAt: firebase.firestore.FieldValue.serverTimestamp() }));
-        } catch (e) {
-          console.warn('Reset marker cloud notice:', e);
-          failed++;
-        }
-        for (const id of doomedIds) {
-          try {
-            await db.collection('logs').doc(id).delete();
-          } catch (e) {
-            console.warn('Reset delete notice:', id, e);
-            failed++;
-          }
-        }
+      {
+        const results = await Promise.all(
+          [cloudWrite('logs', markerId, 'set', Object.assign({}, marker, { createdAt: serverStamp() }))]
+            .concat(doomedIds.map(id => cloudWrite('logs', id, 'delete'))));
+        failed = results.filter(r => r === false).length;
       }
 
       btn.textContent = 'Delete & restart';
@@ -4532,8 +4876,8 @@ const CATALOG_RATES = {
       renderResetPreview();
 
       alert(failed
-        ? 'Restarted, but ' + failed + ' records could not be removed from the cloud. ' +
-          'They will reappear on the next sync — try again when the connection is better.'
+        ? 'Restarted, but the server refused ' + failed + ' change(s). ' +
+          'Tap the sync status at the top of the screen to see them.'
         : 'Dashboard restarted from ' + epoch + '. ' + doomed.length +
           ' stock records removed.\n\nOrders and payments are untouched and still in ' +
           'Records. Anything owed from before ' + epoch + ' is shown under Receivables.');
@@ -4695,9 +5039,9 @@ const CATALOG_RATES = {
       localStorage.setItem('sji_logs_v35', JSON.stringify(logs));
       renderAll();
 
-      if (db) {
+      /* outbox: queued even with no connection */ {
         try {
-          await db.collection('logs').doc(id).update({
+          await cloudWrite('logs', id, 'merge', {
             delivered: newStatus,
             deliveryDate: newStatus ? todayLocal() : null
           });
@@ -4859,11 +5203,11 @@ function getAllCustomerList() {
         const rec = { id: id, name: v.name, address: v.address || '', phone: v.phone || '' };
         vendors.push(rec);
         localStorage.setItem('sji_vendors_v35', JSON.stringify(vendors));
-        if (db) {
+        /* outbox: queued even with no connection */ {
           try {
-            await db.collection('vendors').doc(id).set({
+            await cloudWrite('vendors', id, 'set', {
               name: rec.name, address: rec.address, phone: rec.phone,
-              createdAt: firebase.firestore.FieldValue.serverTimestamp()
+              createdAt: serverStamp()
             });
           } catch (e) { console.warn('Vendor save cloud notice:', e); }
         }
@@ -4878,7 +5222,7 @@ function getAllCustomerList() {
       Object.assign(existing, patch);
       localStorage.setItem('sji_vendors_v35', JSON.stringify(vendors));
       if (db && existing.id) {
-        try { await db.collection('vendors').doc(existing.id).set(patch, { merge: true }); }
+        try { await cloudWrite('vendors', existing.id, 'merge', patch); }
         catch (e) { console.warn('Vendor update cloud notice:', e); }
       }
     }
@@ -5040,7 +5384,10 @@ function getAllCustomerList() {
         s500 = rcFloor5(l1 / 2 * 1.1);
         if (!o.premium) s5 = rcFloor5(l1 * 5 * 0.95);
       }
-      return { s200, s500, l1, s5, pct: l1 > 0 ? (l1 - min) / l1 : 0, profit: l1 - min };
+      /* 100 ml: 60% of the 200 ml, rounded down to ₹5 — the rule the
+         rate card uses for the new bottle. */
+      const s100 = rcFloor5(s200 * 0.6);
+      return { s100, s200, s500, l1, s5, pct: l1 > 0 ? (l1 - min) / l1 : 0, profit: l1 - min };
     }
 
     /* Table 4 — MRP. The litre is the retail litre × 1.75 and, as in the
@@ -5049,6 +5396,7 @@ function getAllCustomerList() {
       if (!retail) return null;
       const l1 = retail.l1 * 1.75;
       const out = { s200: rcFloor5(l1 / 5 * 1.9), s500: rcFloor5(l1 / 2 * 1.1), l1: l1, s5: null, s15: null };
+      out.s100 = rcFloor5(out.s200 * 0.6);
       if (!o.premium) { out.s5 = rcFloor5(l1 * 5 * 0.95); out.s15 = rcFloor5(l1 * 15 * 0.9); }
       return out;
     }
@@ -5355,8 +5703,8 @@ function getAllCustomerList() {
         /* 1 Ltr comes straight after the margin: it is the figure the
            margin sets and the one every other pack is worked from, and
            on a phone it must be visible without scrolling sideways. */
-        const heads = isMrp ? ['1 Ltr', '200 ml', '500 ml', '5 Ltr', '15 Ltr']
-                            : ['Margin', '%', '1 Ltr', '200 ml', '500 ml', '5 Ltr'];
+        const heads = isMrp ? ['1 Ltr', '100 ml', '200 ml', '500 ml', '5 Ltr', '15 Ltr']
+                            : ['Margin', '%', '1 Ltr', '100 ml', '200 ml', '500 ml', '5 Ltr'];
         return '<div class="bg-white p-3.5 rounded-2xl border border-rose-100 shadow-xl space-y-2">' +
           '<h3 class="text-xs font-black text-[#1A1A1A] border-b border-gray-100 pb-2">' +
             '<i class="fa-solid ' + icon + ' mr-1" style="color:' + accent + '"></i>' + title + '</h3>' +
@@ -5555,9 +5903,9 @@ function getAllCustomerList() {
             return '<tr id="rc-' + kind + '-' + o.id + '" class="' + rowCls(o) + '">' + name(o) +
               '<td class="py-1 pr-[3px] w-[46px]">' +
                 rcInput('rc-m-' + kind + '-' + o.id, o[key], "rcSetOil('" + o.id + "','" + key + "', this.value)", '!w-[44px] !p-1') +
-              '</td><td class="rc-figs" colspan="5"></td></tr>';
+              '</td><td class="rc-figs" colspan="6"></td></tr>';
           }).join('') + (unpriced.length
-            ? '<tr><td colspan="7" class="pt-2 text-[9.5px] text-gray-400">' + unpriced.join(', ') +
+            ? '<tr><td colspan="8" class="pt-2 text-[9.5px] text-gray-400">' + unpriced.join(', ') +
               ' \u2014 enter a seed rate in table 1 to price ' + (unpriced.length > 1 ? 'them' : 'it') + '.</td></tr>'
             : '');
           body.dataset.built = sig;
@@ -5568,11 +5916,11 @@ function getAllCustomerList() {
           tr.className = rowCls(r.o);
           const v = kind === 'retail' ? r.retail : r.whole;
           const figs = tr.querySelector('.rc-figs');
-          /* The five figure cells replace the placeholder once, then are
+          /* The six figure cells replace the placeholder once, then are
              updated by position. */
           let cells = tr.querySelectorAll('.rc-fig');
           if (!cells.length) {
-            figs.outerHTML = ['pct', 'l1', 's200', 's500', 's5'].map(k =>
+            figs.outerHTML = ['pct', 'l1', 's100', 's200', 's500', 's5'].map(k =>
               '<td class="rc-fig text-right py-1.5 px-[3px] whitespace-nowrap" data-k="' + k + '"></td>').join('');
             cells = tr.querySelectorAll('.rc-fig');
           }
@@ -5597,9 +5945,9 @@ function getAllCustomerList() {
       if (mrpBody) {
         mrpBody.innerHTML = all.filter(r => r.mrp).map(r =>
           '<tr class="' + rowCls(r.o) + '">' + name(r.o) +
-            cell(r.mrp.l1, true) + cell(r.mrp.s200) + cell(r.mrp.s500) + cell(r.mrp.s5) + cell(r.mrp.s15) +
+            cell(r.mrp.l1, true) + cell(r.mrp.s100) + cell(r.mrp.s200) + cell(r.mrp.s500) + cell(r.mrp.s5) + cell(r.mrp.s15) +
           '</tr>').join('') ||
-          '<tr><td colspan="6" class="py-3 text-center text-gray-400">Enter seed rates to see MRP.</td></tr>';
+          '<tr><td colspan="7" class="py-3 text-center text-gray-400">Enter seed rates to see MRP.</td></tr>';
       }
 
       /* Notes under the tables: what the figures mean, and anything that
@@ -5608,14 +5956,14 @@ function getAllCustomerList() {
       const clash = [];
       all.forEach(r => {
         if (!r.retail || !r.whole) return;
-        [['s200', '200 ml'], ['s500', '500 ml'], ['l1', '1 Ltr'], ['s5', '5 Ltr']].forEach(([k, lbl]) => {
+        [['s100', '100 ml'], ['s200', '200 ml'], ['s500', '500 ml'], ['l1', '1 Ltr'], ['s5', '5 Ltr']].forEach(([k, lbl]) => {
           if (r.whole[k] !== null && r.retail[k] !== null && r.whole[k] > r.retail[k]) {
             clash.push(r.o.en.replace(' Oil', '') + ' ' + lbl + ': wholesale ' + rcRs(r.whole[k]) + ', retail ' + rcRs(r.retail[k]));
           }
         });
       });
       const gstNote = rcWithGst
-        ? '<p class="text-[9px] text-gray-500">Rates include 5% GST, rounded to the rupee — what the app bills. Margin % is on the price before GST.</p>'
+        ? '<p class="text-[9px] text-gray-500">Rates with 5% GST added, rounded to the rupee — what a buyer on a GST bill pays per pack. Margin % is on the price before GST.</p>'
         : '<p class="text-[9px] text-gray-500">Before GST, as in the sheet. 1 Ltr = minimum price + margin, rounded down to ₹5; the other packs are worked from the 1 Ltr.</p>';
       const n1 = document.getElementById('rc-note-retail');
       if (n1) n1.innerHTML = gstNote;
@@ -5684,9 +6032,9 @@ function getAllCustomerList() {
       const price = v => (v === null || v === undefined) ? '<span style="color:#B8B8B8">—</span>' :
         '₹' + Number(rcG(v)).toLocaleString('en-IN');
       const cols = retail
-        ? [['200 ml', 'बाटली', 's200'], ['500 ml', 'बाटली', 's500'], ['1 Litre', 'बाटली', 'l1'], ['5 Litre', 'कॅन', 's5']]
-        : [['200 ml', 'बाटली', 's200'], ['500 ml', 'बाटली', 's500'], ['1 Litre', 'बाटली', 'l1']];
-      const colW = retail ? 92 : 108;
+        ? [['100 ml', 'बाटली', 's100'], ['200 ml', 'बाटली', 's200'], ['500 ml', 'बाटली', 's500'], ['1 Litre', 'बाटली', 'l1'], ['5 Litre', 'कॅन', 's5']]
+        : [['100 ml', 'बाटली', 's100'], ['200 ml', 'बाटली', 's200'], ['500 ml', 'बाटली', 's500'], ['1 Litre', 'बाटली', 'l1']];
+      const colW = retail ? 80 : 92;
 
       const photo = o => RC_PHOTOS[o.id]
         ? '<img src="' + RC_PHOTOS[o.id] + '" style="width:76px;height:44px;object-fit:cover;border-radius:5px;border:3px solid #fff;box-shadow:0 0 0 1px #D9D9D9;display:block">'
@@ -5863,7 +6211,8 @@ function getAllCustomerList() {
       /* ── Tables 2 and 3 ── */
       const rateTable = (top, title, kind) => {
         put('A' + top, title);
-        ['Oil', 'Margin ₹/L (input)', 'Margin %', '1 Ltr', '200 ml', '500 ml', '5 Ltr', '1 Ltr incl. GST']
+        /* 100 ml sits at the end so every older column keeps its letter. */
+        ['Oil', 'Margin ₹/L (input)', 'Margin %', '1 Ltr', '200 ml', '500 ml', '5 Ltr', '1 Ltr incl. GST', '100 ml']
           .forEach((h, k) => put(String.fromCharCode(65 + k) + (top + 1), h));
         all.forEach((r, i) => {
           const row = top + 2 + i, X = L(i), MIN = X + '$23', o = r.o;
@@ -5880,6 +6229,7 @@ function getAllCustomerList() {
                                    : 'IF(D' + row + '="","",FLOOR(D' + row + '/2*1.1,5))', v ? v.s500 : null, R0);
           if (!o.premium) fx('G' + row, 'IF(D' + row + '="","",FLOOR(D' + row + '*5*0.95,5))', v ? v.s5 : null, R0);
           fx('H' + row, 'IF(D' + row + '="","",ROUND(D' + row + '*(1+$B$3/100),0))', v ? Math.round(v.l1 * 1.05) : null, R0);
+          fx('I' + row, 'IF(E' + row + '="","",FLOOR(E' + row + '*0.6,5))', v ? v.s100 : null, R0);
         });
       };
       rateTable(25, 'TABLE 2 — RETAIL RATES (before GST)', 'retail');
@@ -5887,13 +6237,14 @@ function getAllCustomerList() {
 
       /* ── Table 4 ── */
       put('A51', 'TABLE 4 — MRP (1 Ltr = retail 1 Ltr × 1.75)');
-      ['Oil', '1 Ltr', '200 ml', '500 ml', '5 Ltr', '15 Ltr'].forEach((h, k) => put(String.fromCharCode(65 + k) + '52', h));
+      ['Oil', '1 Ltr', '200 ml', '500 ml', '5 Ltr', '15 Ltr', '100 ml'].forEach((h, k) => put(String.fromCharCode(65 + k) + '52', h));
       all.forEach((r, i) => {
         const row = 53 + i, rr = 27 + i, o = r.o, m = r.mrp;
         put('A' + row, o.en);
         fx('B' + row, 'IF(D' + rr + '="","",D' + rr + '*1.75)', m ? m.l1 : null, R2);
         fx('C' + row, 'IF(B' + row + '="","",FLOOR(B' + row + '/5*1.9,5))', m ? m.s200 : null, R0);
         fx('D' + row, 'IF(B' + row + '="","",FLOOR(B' + row + '/2*1.1,5))', m ? m.s500 : null, R0);
+        fx('G' + row, 'IF(C' + row + '="","",FLOOR(C' + row + '*0.6,5))', m ? m.s100 : null, R0);
         if (!o.premium) {
           fx('E' + row, 'IF(B' + row + '="","",FLOOR(B' + row + '*5*0.95,5))', m ? m.s5 : null, R0);
           fx('F' + row, 'IF(B' + row + '="","",FLOOR(B' + row + '*15*0.9,5))', m ? m.s15 : null, R0);
@@ -6271,10 +6622,9 @@ function getAllCustomerList() {
       logs = logs.concat([Object.assign({ id: id }, rec)]);
       localStorage.setItem('sji_logs_v35', JSON.stringify(logs));
 
-      if (db) {
+      /* outbox: queued even with no connection */ {
         try {
-          await db.collection('logs').doc(id).set(
-            Object.assign({}, rec, { createdAt: firebase.firestore.FieldValue.serverTimestamp() }));
+          await cloudWrite('logs', id, 'set', Object.assign({}, rec, { createdAt: serverStamp() }));
         } catch (e) { console.warn('Accounts start notice:', e); }
       }
     }
@@ -6756,7 +7106,7 @@ function getAllCustomerList() {
        Deriving it means the day a product is added to the rate card, its
        label appears here too — no second list to remember. */
 
-    const LABEL_SIZES = ['200 ml', '500 ml', '1 ltr', '5 ltr'];
+    const LABEL_SIZES = ['100 ml', '200 ml', '500 ml', '1 ltr', '5 ltr'];
 
     function labelTypes() {
       /* Walk the catalog rather than guessing at product names.
@@ -6784,7 +7134,7 @@ function getAllCustomerList() {
       /* Ordered variety by variety, largest bottle first — the same reading
          order the Bottles & Boxes panel uses. Sorting by name would put
          "1 ltr" before "200 ml" before "5 ltr", which reads as nonsense. */
-      const sizeOrder = ['5 ltr', '1 ltr', '500 ml', '200 ml'];
+      const sizeOrder = ['5 ltr', '1 ltr', '500 ml', '200 ml', '100 ml'];
       const varietyOrder = SEED_TYPES.map(x => x.id);
       return out.sort((a, b) =>
         (varietyOrder.indexOf(a.seedId) - varietyOrder.indexOf(b.seedId)) ||
@@ -6807,6 +7157,7 @@ function getAllCustomerList() {
       if (!seedId) return null;
       let size = null;
       if      (p.includes('200 ml')) size = '200 ml';
+      else if (p.includes('100 ml')) size = '100 ml';
       else if (p.includes('500 ml')) size = '500 ml';
       else if (p.includes('5 ltr'))  size = '5 ltr';
       else if (p.includes('1 ltr'))  size = '1 ltr';
@@ -7714,9 +8065,9 @@ function getAllCustomerList() {
               </div>
 
               <!-- Delivery, packing, hamali — charged to the buyer on top
-                   of the goods. Billed GST-inclusive like everything else,
-                   and taxed at the rate of the goods they are delivered
-                   with, which is what a composite supply means. -->
+                   of the goods. On a GST bill they are taxed at the rate
+                   of the goods they are delivered with, which is what a
+                   composite supply means. -->
               <div class="grid grid-cols-2 gap-2 bg-amber-50/60 p-2.5 rounded-xl border border-amber-100">
                 <div>
                   <label class="text-[11px] font-bold text-gray-700 block mb-1">Other Charges (₹)</label>
@@ -7742,6 +8093,21 @@ function getAllCustomerList() {
                 <label for="ord-delivered-check" class="text-xs font-bold text-gray-700">Mark as Delivered Immediately</label>
               </div>
 
+              <!-- Taxable bill. Off by default; ticked, GST is added on top
+                   of the rates and the invoice shows CGST and SGST. An
+                   order saved before this switch existed carries neither
+                   value and keeps the bill it was first printed with
+                   (prices including GST) unless the box is changed. -->
+              <div class="p-2 bg-sky-50/80 rounded-xl border border-sky-200">
+                <div class="flex items-center gap-2">
+                  <input id="ord-gst-check" type="checkbox" ${editLogObj && editLogObj.gstBill === true ? 'checked' : ''}
+                         onchange="this.dataset.touched = '1'; calcOrderTotal()"
+                         class="w-4 h-4 text-[#C0392B] rounded border-gray-300" />
+                  <label for="ord-gst-check" class="text-xs font-bold text-gray-700">Taxable bill \u2014 add GST</label>
+                </div>
+                <p class="text-[9px] text-gray-500 leading-tight mt-1 ml-6">5% on oil (CGST 2.5% + SGST 2.5%) added to the rates below. Cake is nil-rated.${editLogObj && editLogObj.type === 'order' && editLogObj.gstBill === undefined ? ' <b>This is an older bill whose prices included GST</b> \u2014 leave the box alone to keep it that way.' : ''}</p>
+              </div>
+
               <!-- Shown only when the chosen buyer has an agreed rate card.
                    A price that changes on its own has to announce itself. -->
               <div id="ord-special-notice" class="hidden text-[11px] leading-snug p-2 rounded-xl bg-amber-50 border border-amber-300 text-amber-900"></div>
@@ -7758,6 +8124,7 @@ function getAllCustomerList() {
                 <span class="text-xs font-bold text-[#C0392B]">Total Bill Amount:</span>
                 <span id="ord-total-display" class="text-sm font-black text-[#C0392B]">₹0</span>
               </div>
+              <p id="ord-total-note" class="text-[10px] text-gray-500 leading-tight -mt-1 px-1"></p>
             </div>
             <div class="flex gap-2 pt-2">
               <button type="button" onclick="closeModal()" class="flex-1 py-2 rounded-xl text-xs bg-gray-100 font-bold">Cancel</button>
@@ -8184,13 +8551,9 @@ function getAllCustomerList() {
        so: these are negotiated prices and moving one without telling the
        buyer is how a standing customer is lost.
 
-       The consequence, which is worth knowing rather than discovering:
-       every price here is now treated as GST-inclusive like all the
-       others, so the tax comes out of the agreed figure instead of being
-       added to it. JSBK's Sesame 1 ltr at 345 nets 328.57, not 345 —
-       about 5% absorbed on these three buyers' orders. Either renegotiate
-       the cards or accept the absorption; both are fine, but it should be
-       a decision rather than an accident. */
+       From v45 these figures, like the rate card, are before GST: on a
+       taxable bill GST is added on top of them (JSBK Sesame 1 ltr 345 +
+       5% = 362.25). */
     const CUSTOMER_RATES = {
       'nikhil sultanpure': {
         'Almond Oil (1 ltr)': 2200,
@@ -8381,10 +8744,11 @@ function getAllCustomerList() {
     function addOrderRow(preProd = '', preQty = '', preRate = '') {
       const container = document.getElementById('order-rows-container');
       const count = container.children.length;
-      if (count >= 4) return;
+      if (count >= 6) return;   // six varieties to an order
 
       const keys = Object.keys(CATALOG_RATES);
-      const defaultProd = preProd || keys[0];
+      /* Same starting product as before 100 ml was added above it. */
+      const defaultProd = preProd || (CATALOG_RATES['Groundnut Oil (200 ml)'] ? 'Groundnut Oil (200 ml)' : keys[0]);
       const defaultInfo = CATALOG_RATES[defaultProd] || CATALOG_RATES[keys[0]];
 
       const div = document.createElement('div');
@@ -8420,15 +8784,56 @@ function getAllCustomerList() {
       calcOrderTotal();
     }
 
-    function calcOrderTotal() {
-      let sum = 0;
-      const qtys = document.querySelectorAll('.ord-prod-qty');
-      const rates = document.querySelectorAll('.ord-prod-rate');
-      qtys.forEach((q, i) => {
-        sum += (Number(q.value || 0) * Number(rates[i]?.value || 0));
+    /* The order form's items and charges, as the order will be saved. */
+    function orderFormDraft() {
+      const items = [];
+      document.querySelectorAll('.order-row-item').forEach(row => {
+        const sel = row.querySelector('.ord-prod-name');
+        const q = Number((row.querySelector('.ord-prod-qty') || {}).value || 0);
+        const r = Number((row.querySelector('.ord-prod-rate') || {}).value || 0);
+        if (q > 0) items.push({ product: sel ? (sel.getAttribute('data-product-key') || sel.value) : '',
+                                quantity: q, unit: (row.querySelector('.ord-prod-unit') || {}).value || '', rate: r });
       });
+      const extra = Math.round(Number((document.getElementById('ord-extra') || {}).value || 0) * 100) / 100;
+      return { items: items, extra: extra > 0 ? extra : 0 };
+    }
+
+    /* Whether the order being saved is a GST bill: true, false, or
+       undefined for an older order whose box was never touched. */
+    function orderFormGstBill() {
+      const box = document.getElementById('ord-gst-check');
+      if (!box) return false;
+      const edited = editingLogId ? logs.find(l => l.id === editingLogId) : null;
+      if (edited && edited.type === 'order' && edited.gstBill === undefined && !box.dataset.touched) return undefined;
+      return !!box.checked;
+    }
+
+    function calcOrderTotal() {
+      const d = orderFormDraft();
+      const goods = Math.round(d.items.reduce((a, it) => a + it.quantity * it.rate, 0) * 100) / 100;
+      const gstBill = orderFormGstBill();
+      const t = invoiceTaxFor({ gstBill: gstBill, extraCharges: d.extra }, d.items);
+      const total = gstBill === true ? t.total : Math.round((goods + d.extra) * 100) / 100;
       const disp = document.getElementById('ord-total-display');
-      if (disp) disp.innerText = '₹' + sum.toLocaleString();
+      if (disp) disp.innerText = '₹' + inrBill(total);
+      const line = document.getElementById('ord-extra-note-line');
+      if (line) {
+        const gst = Math.round((t.cgst + t.sgst) * 100) / 100;
+        let txt = 'Goods \u20b9' + inr2(goods);
+        let more = false;
+        if (d.extra > 0) { txt += ' + charges \u20b9' + inr2(d.extra); more = true; }
+        if (gstBill === true && gst > 0) { txt += ' + GST \u20b9' + inr2(gst); more = true; }
+        if (gstBill === true && t.roundOff) {
+          txt += (t.roundOff > 0 ? ' + ' : ' \u2212 ') + 'round off \u20b9' + inr2(Math.abs(t.roundOff)); more = true;
+        }
+        line.innerHTML = (goods > 0 || d.extra > 0)
+          ? (more ? txt + ' = <b>\u20b9' + inrBill(total) + '</b> on the bill.' : 'Bill total \u20b9' + inrBill(total) + '.')
+          : '';
+      }
+      /* The same breakdown under the total, where the eye is when the
+         GST box is ticked. */
+      const note = document.getElementById('ord-total-note');
+      if (note) note.innerHTML = line && line.innerHTML.indexOf(' + ') > 0 ? line.innerHTML : '';
     }
 
     function autoCalcCrush() {
@@ -8458,6 +8863,11 @@ function getAllCustomerList() {
          drop this one, before it had been written. */
       const receiptToSave = pendingReceipt;
       const invoiceToSave = pendingInvoice;
+      /* Captured now for the same reason: closeModal() clears
+         editingLogId, and reading it after that sent every EDIT to the
+         cloud as a brand-new whole record — wiping any field the form
+         does not show, such as an app order's payment verification. */
+      const wasEdit = !!editingLogId;
       const recordWithId = { ...data, id: newId };
 
       if (editingLogId) {
@@ -8471,12 +8881,12 @@ function getAllCustomerList() {
       renderAll();
       closeModal();
 
-      if (db) {
+      /* outbox: queued even with no connection */ {
         try {
-          if (editingLogId) {
-            await db.collection('logs').doc(editingLogId).set({ ...data, updatedAt: firebase.firestore.FieldValue.serverTimestamp() }, { merge: true });
+          if (wasEdit) {
+            await cloudWrite('logs', newId, 'merge', { ...data, updatedAt: serverStamp() });
           } else {
-            await db.collection('logs').doc(newId).set({ ...data, createdAt: firebase.firestore.FieldValue.serverTimestamp() });
+            await cloudWrite('logs', newId, 'set', { ...data, createdAt: serverStamp() });
           }
         } catch (e) {
           console.warn("Cloud sync saved locally:", e);
@@ -8591,21 +9001,7 @@ function getAllCustomerList() {
 
     /* What the bill comes to, shown as the charge is typed so it can be
        checked against what was quoted on the phone. */
-    function syncOrderTotal() {
-      const line = document.getElementById('ord-extra-note-line');
-      if (!line) return;
-      let goods = 0;
-      document.querySelectorAll('.order-row-item').forEach(row => {
-        const q = Number((row.querySelector('.ord-prod-qty') || {}).value || 0);
-        const r = Number((row.querySelector('.ord-prod-rate') || {}).value || 0);
-        if (q > 0) goods += q * r;
-      });
-      const extra = Number((document.getElementById('ord-extra') || {}).value || 0);
-      line.innerHTML = extra > 0
-        ? 'Goods \u20b9' + inr2(goods) + ' + charges \u20b9' + inr2(extra) +
-          ' = <b>\u20b9' + inr2(goods + extra) + '</b> on the bill.'
-        : (goods > 0 ? 'Bill total \u20b9' + inr2(goods) + '.' : '');
-    }
+    function syncOrderTotal() { calcOrderTotal(); }
 
     async function saveOrder(e) {
       e.preventDefault();
@@ -8624,13 +9020,13 @@ function getAllCustomerList() {
         customers.push(newCustObj);
         localStorage.setItem('sji_customers_v35', JSON.stringify(customers));
 
-        if (db) {
+        /* outbox: queued even with no connection */ {
           try {
-            await db.collection('customers').doc(newCustId).set({
+            await cloudWrite('customers', newCustId, 'set', {
               name: cust,
               city: city || 'Local Area',
               phone: phone || '',
-              createdAt: firebase.firestore.FieldValue.serverTimestamp()
+              createdAt: serverStamp()
             });
           } catch(e) {
             console.warn("Save customer cloud error:", e);
@@ -8651,7 +9047,7 @@ function getAllCustomerList() {
             localStorage.setItem('sji_customers_v35', JSON.stringify(customers));
             if (db && existCust.id) {
               try {
-                await db.collection('customers').doc(existCust.id).update(updates);
+                await cloudWrite('customers', existCust.id, 'merge', updates);
               } catch (e) {
                 console.warn("Update customer cloud error:", e);
               }
@@ -8697,8 +9093,26 @@ function getAllCustomerList() {
       const extra = Math.round(Number((document.getElementById('ord-extra') || {}).value || 0) * 100) / 100;
       const extraNote = ((document.getElementById('ord-extra-note') || {}).value || '').trim().slice(0, 80);
 
+      /* A GST bill's total is goods + charges + GST, rounded to the rupee
+         — the figure receivables and payments are matched against. An
+         older order whose box was left alone keeps no gstBill at all, so
+         its bill reads exactly as it did. */
+      const gstBill = orderFormGstBill();
+      const plainTotal = Math.round((total + (extra > 0 ? extra : 0)) * 100) / 100;
+      const gstFields = {};
+      let billTotal = plainTotal;
+      if (gstBill !== undefined) gstFields.gstBill = gstBill;
+      if (gstBill === true) {
+        const t = invoiceTaxFor({ gstBill: true, extraCharges: extra > 0 ? extra : 0 }, items);
+        billTotal = t.total;
+        gstFields.gstAmount = Math.round((t.cgst + t.sgst) * 100) / 100;
+      } else if (gstBill === false) {
+        gstFields.gstAmount = 0;
+      }
+
       saveEntry({
         type: 'order',
+        ...gstFields,
         customer: cust,
         city: city,
         phone: phone,
@@ -8709,7 +9123,7 @@ function getAllCustomerList() {
         items,
         extraCharges: extra > 0 ? extra : 0,
         extraNote: extra > 0 ? (extraNote || 'Other charges') : '',
-        totalAmount: Math.round((total + (extra > 0 ? extra : 0)) * 100) / 100,
+        totalAmount: billTotal,
         date: document.getElementById('ord-date').value
       });
     }
@@ -8877,14 +9291,14 @@ function getAllCustomerList() {
       localStorage.setItem('sji_customers_v35', JSON.stringify(customers));
       renderAll();
 
-      if (db) {
+      /* outbox: queued even with no connection */ {
         try {
-          await db.collection('customers').doc(cust.id).set({
+          await cloudWrite('customers', cust.id, 'merge', {
             name: cust.name, phone: cust.phone || '', city: cust.city || '',
             googleReview:   patch.googleReview,
             googleReviewBy: patch.googleReviewBy,
             googleReviewAt: patch.googleReviewAt
-          }, { merge: true });
+          });
         } catch (err) {
           console.warn('Review flag cloud notice:', err);
         }
@@ -9060,12 +9474,11 @@ function getAllCustomerList() {
       renderAll();
       closeModal();
 
-      if (db) {
+      /* outbox: queued even with no connection */ {
         try {
-          await db.collection('customers').doc(cust.id).set(
-            { name: name, phone: phone, city: city }, { merge: true });
+          await cloudWrite('customers', cust.id, 'merge', { name: name, phone: phone, city: city });
           for (const l of moved) {
-            await db.collection('logs').doc(l.id).update({ customer: name });
+            await cloudWrite('logs', l.id, 'merge', { customer: name });
           }
         } catch (err) {
           console.warn('Buyer save cloud notice:', err);
@@ -9085,9 +9498,9 @@ function getAllCustomerList() {
       localStorage.setItem('sji_customers_v35', JSON.stringify(customers));
       renderAll();
 
-      if (db) {
+      /* outbox: queued even with no connection */ {
         try {
-          await db.collection('customers').doc(newId).set({ name, phone, city, createdAt: firebase.firestore.FieldValue.serverTimestamp() });
+          await cloudWrite('customers', newId, 'set', { name, phone, city, createdAt: serverStamp() });
         } catch (e) {
           console.warn("Customer save cloud notice:", e);
         }
@@ -9700,7 +10113,7 @@ function getAllCustomerList() {
         logs.unshift(record);
         localStorage.setItem('sji_logs_v35', JSON.stringify(logs));
         renderAll();
-        if (db) { try { await db.collection('logs').doc(newId).set({ ...record, createdAt: firebase.firestore.FieldValue.serverTimestamp() }); } catch(e){} }
+        /* outbox: queued even with no connection */ { try { await cloudWrite('logs', newId, 'set', { ...record, createdAt: serverStamp() }); } catch(e){} }
 
         appendAiChatMessage('ai', `
           <div class="space-y-2">
@@ -9755,7 +10168,7 @@ function getAllCustomerList() {
         logs.unshift(record);
         localStorage.setItem('sji_logs_v35', JSON.stringify(logs));
         renderAll();
-        if (db) { try { await db.collection('logs').doc(newId).set({ ...record, createdAt: firebase.firestore.FieldValue.serverTimestamp() }); } catch(e){} }
+        /* outbox: queued even with no connection */ { try { await cloudWrite('logs', newId, 'set', { ...record, createdAt: serverStamp() }); } catch(e){} }
 
         appendAiChatMessage('ai', `
           <div class="space-y-2">
@@ -9809,7 +10222,7 @@ function getAllCustomerList() {
         logs.unshift(record);
         localStorage.setItem('sji_logs_v35', JSON.stringify(logs));
         renderAll();
-        if (db) { try { await db.collection('logs').doc(newId).set({ ...record, createdAt: firebase.firestore.FieldValue.serverTimestamp() }); } catch(e){} }
+        /* outbox: queued even with no connection */ { try { await cloudWrite('logs', newId, 'set', { ...record, createdAt: serverStamp() }); } catch(e){} }
 
         appendAiChatMessage('ai', `
           <div class="space-y-2">
@@ -9866,7 +10279,7 @@ function getAllCustomerList() {
         logs.unshift(record);
         localStorage.setItem('sji_logs_v35', JSON.stringify(logs));
         renderAll();
-        if (db) { try { await db.collection('logs').doc(newId).set({ ...record, createdAt: firebase.firestore.FieldValue.serverTimestamp() }); } catch(e){} }
+        /* outbox: queued even with no connection */ { try { await cloudWrite('logs', newId, 'set', { ...record, createdAt: serverStamp() }); } catch(e){} }
 
         appendAiChatMessage('ai', `
           <div class="space-y-2">
@@ -9918,7 +10331,7 @@ function getAllCustomerList() {
         logs.unshift(record);
         localStorage.setItem('sji_logs_v35', JSON.stringify(logs));
         renderAll();
-        if (db) { try { await db.collection('logs').doc(newId).set({ ...record, createdAt: firebase.firestore.FieldValue.serverTimestamp() }); } catch(e){} }
+        /* outbox: queued even with no connection */ { try { await cloudWrite('logs', newId, 'set', { ...record, createdAt: serverStamp() }); } catch(e){} }
 
         appendAiChatMessage('ai', `
           <div class="space-y-2">
@@ -9997,6 +10410,7 @@ function getAllCustomerList() {
         if (p.includes('5 ltr') || p.includes('5l') || p.includes('tin')) catalogKey = `${seed.name} Oil (5 ltr)`;
         else if (p.includes('500 ml')) catalogKey = `${seed.name} Oil (500 ml)`;
         else if (p.includes('200 ml')) catalogKey = `${seed.name} Oil (200 ml)`;
+        else if (p.includes('100 ml')) catalogKey = `${seed.name} Oil (100 ml)`;
         else if (p.includes('loose')) catalogKey = `${seed.name} Oil (Loose)`;
         else if (p.includes('cake')) catalogKey = `${seed.name} Cake (50 Kg Bag)`;
 
@@ -10010,6 +10424,7 @@ function getAllCustomerList() {
         const record = {
           id: newId,
           type: 'order',
+          gstBill: /\bgst\b|tax/.test(p),
           customer: custName,
           tier: tier,
           delivered: isDelivered,
@@ -10018,11 +10433,12 @@ function getAllCustomerList() {
           totalAmount: total,
           date: today
         };
+        if (record.gstBill) record.totalAmount = invoiceTaxFor({ gstBill: true }, record.items).total;
 
         logs.unshift(record);
         localStorage.setItem('sji_logs_v35', JSON.stringify(logs));
         renderAll();
-        if (db) { try { await db.collection('logs').doc(newId).set({ ...record, createdAt: firebase.firestore.FieldValue.serverTimestamp() }); } catch(e){} }
+        /* outbox: queued even with no connection */ { try { await cloudWrite('logs', newId, 'set', { ...record, createdAt: serverStamp() }); } catch(e){} }
 
         appendAiChatMessage('ai', `
           <div class="space-y-2">
@@ -10033,12 +10449,12 @@ function getAllCustomerList() {
             <div class="bg-rose-50/80 p-2.5 rounded-xl border border-rose-200 text-[11px] space-y-1">
               <p><strong>Customer:</strong> ${custName}</p>
               <p><strong>Item:</strong> ${catalogKey} (${qty} ${prodInfo.unit}) @ ₹${rate}</p>
-              <p><strong>Total Bill:</strong> <span class="text-[#C0392B] font-black">₹${total.toLocaleString()}</span> (${tier.toUpperCase()})</p>
+              <p><strong>Total Bill:</strong> <span class="text-[#C0392B] font-black">₹${inrBill(record.totalAmount)}</span> (${tier.toUpperCase()}${record.gstBill ? ', GST added' : ''})</p>
               <p><strong>Delivery Status:</strong> <span class="${isDelivered ? 'text-emerald-700 font-bold' : 'text-amber-700 font-bold'}">${isDelivered ? 'Delivered' : 'Pending Delivery'}</span></p>
             </div>
             <div class="flex gap-2 pt-1">
               <button onclick="switchTab('records')" class="px-2.5 py-1 rounded-lg bg-[#C0392B] text-white text-[11px] font-bold">View in Records</button>
-              <button onclick="generateReceipt('${newId}')" class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold">Tax Invoice</button>
+              <button onclick="generateReceipt('${newId}')" class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold">Invoice</button>
               <button onclick="executeDeleteLog('${newId}')" class="px-2.5 py-1 rounded-lg bg-gray-100 text-gray-700 hover:text-red-600 text-[11px] font-bold">Undo</button>
             </div>
           </div>

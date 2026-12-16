@@ -2,7 +2,7 @@
    Bump CACHE version whenever you change index.html or the images,
    so every customer's phone picks up the new version. */
 
-const CACHE = 'nuova-v8';
+const CACHE = 'nuova-v9';
 
 const SHELL = [
   './',
@@ -50,6 +50,7 @@ self.addEventListener('fetch', e => {
 
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;   // let fonts etc. go straight to network
+  if (url.pathname.startsWith('/media/')) return;      // videos stream straight from the network
 
   const isPage = req.mode === 'navigate' || url.pathname.endsWith('.html') || url.pathname.endsWith('/');
 

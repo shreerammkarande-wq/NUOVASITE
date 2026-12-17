@@ -1203,7 +1203,7 @@
   <script>
     /* Shown beside the title so you can see at a glance which build a
        phone is running. Must be bumped together with CACHE in sw.js. */
-    const APP_VERSION = 'v45';
+    const APP_VERSION = 'v46';
 
     /* ══════════════ THE OUTBOX ════════════════════════════════════════
        Why entries went missing, and what stops it now.
@@ -1592,6 +1592,52 @@
       if (order && order.gstBill === true) return 'add';
       if (order && order.gstBill === false) return 'none';
       return 'incl';
+    }
+
+    /* Orders that reach the books with no gstBill at all — chiefly the
+       ones customers place in the Nuova shop app — dated from the day the
+       rate card went back to before-GST prices (v45). Their rates ARE the
+       rate list, so the rate is the taxable value and GST goes on top,
+       exactly like an order ticked "Taxable bill". Earlier ones keep the
+       bill they were first printed with.
+
+       One guard: a phone still running the old app (before v45) prices
+       from the old card, where GST was already inside the rate. An order
+       carrying one of those grossed-up rates is left as it was, so GST
+       is never charged twice. */
+    const GST_ADD_FROM = '2026-12-11';
+
+    function looksPreGstPriced(order) {
+      const gross = x => Math.floor(x * 1.05 + 0.5);
+      return !(order.items || []).some(it => {
+        const c = CATALOG_RATES[it.product];
+        if (!c) return false;
+        const r = Number(it.rate);
+        return [c.retail, c.wholesale].some(v => gross(v) !== v && r === gross(v));
+      });
+    }
+
+    /* Settles gstBill for such orders as they are loaded, so the bill,
+       the dues, the sales figures and the export all read one total. In
+       memory only: the record in the cloud is left alone until someone
+       edits and saves it. */
+    function settleImpliedGst(list) {
+      (list || []).forEach(o => {
+        if (!o || o.type !== 'order' || o.gstBill !== undefined) return;
+        if (String(o.date || '') < GST_ADD_FROM || !Array.isArray(o.items) || !o.items.length) return;
+        if (!looksPreGstPriced(o)) return;
+        const r2 = x => Math.round(x * 100) / 100;
+        const pre = r2(o.items.reduce((a, it) => a + Number(it.quantity || 0) * Number(it.rate || 0), 0)
+                       + Number(o.extraCharges || 0));
+        const stated = r2(Number(o.totalAmount || 0));
+        if (stated > 0 && Math.abs(stated - pre) >= 0.5) return;   // a hand-set total: leave it
+        const t = invoiceTaxAdded(o, o.items);
+        o.gstBill = true;
+        o.gstImplied = true;
+        o.gstAmount = r2(t.cgst + t.sgst);
+        o.totalAmount = t.total;
+      });
+      return list;
     }
 
     function invoiceTaxAdded(order, items) {
@@ -2260,7 +2306,7 @@ const CATALOG_RATES = {
       const localL = localStorage.getItem('sji_logs_v35');
       const localC = localStorage.getItem('sji_customers_v35');
       if (localL) {
-        try { logs = JSON.parse(localL) || []; } catch(e) { logs = []; }
+        try { logs = settleImpliedGst(JSON.parse(localL) || []); } catch(e) { logs = []; }
       }
       if (localC) {
         try { customers = JSON.parse(localC) || []; } catch(e) { customers = []; }
@@ -2313,6 +2359,7 @@ const CATALOG_RATES = {
               /* Never let the cloud's copy wipe an entry that is still on
                  its way to it — the cause of entries disappearing. */
               remoteLogs = outboxOverlay('logs', remoteLogs);
+              settleImpliedGst(remoteLogs);
               remoteLogs.sort((a,b) => (b.date || '').localeCompare(a.date || ''));
               if (remoteLogs.length > 0) {
                 logs = remoteLogs;

@@ -1,7 +1,7 @@
 {
   "name": "Nuova — Cold Pressed Oils",
   "short_name": "Nuova",
-  "description": "Order Nuova 100% pure, unrefined cold pressed oils — groundnut, sunflower, safflower, coconut, mustard, sesame and flaxseed. Pressed in small batches at Uruli Devachi, Pune.",
+  "description": "Order Nuova pure, unrefined cold pressed oils — groundnut, sunflower, safflower, coconut, mustard, sesame and flaxseed. Pressed in small batches at Uruli Devachi, Pune.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",

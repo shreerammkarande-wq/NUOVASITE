@@ -1224,7 +1224,7 @@
   <script>
     /* Shown beside the title so you can see at a glance which build a
        phone is running. Must be bumped together with CACHE in sw.js. */
-    const APP_VERSION = 'v48';
+    const APP_VERSION = 'v49';
 
     /* ══════════════ THE OUTBOX ════════════════════════════════════════
        Why entries went missing, and what stops it now.
@@ -10903,7 +10903,7 @@ function getAllCustomerList() {
       const agents = Object.entries(SALES_AGENTS).map(([e, n]) => `<option value="${sEsc(e)}">${sEsc(n)}</option>`).join('');
       return sCard(`
         <h4 class="text-xs font-black mb-1">Paste leads</h4>
-        <p class="text-[11px] text-gray-500 mb-2">Copy rows from Excel or Google Sheets and paste here, one lead per line, columns in this order:<br><b>Name · Business · Phone · Area · Buyer type · Language · Source · Call goal</b>. A header row is skipped. Numbers already in the list are skipped.</p>
+        <p class="text-[11px] text-gray-500 mb-2">Copy rows from Excel or Google Sheets <b>including the header row</b> and paste here. Columns are found by their headings (Mobile / Phone, Company / Shop, Name, Area, Type, Notes…); any other column is kept in the call goal. Without a header row, use: <b>Name · Business · Phone · Area · Buyer type · Language · Source · Call goal</b>. Numbers already in the list are skipped.</p>
         <textarea id="sales-paste" rows="7" oninput="salesPreview()" class="w-full p-2 text-xs rounded-xl border font-mono" placeholder="Ganesh Patil	Ganesh Kirana	9800000000	Manjri	Kirana store	Marathi	Public listing	Offer groundnut 1 L"></textarea>
         <div class="grid grid-cols-2 gap-2 mt-2">
           <label class="text-[11px] font-bold text-gray-600">Assign to<select id="sales-agent" class="w-full p-2 text-xs rounded-xl border mt-1">${agents}</select></label>
@@ -10912,22 +10912,82 @@ function getAllCustomerList() {
         <div id="sales-preview" class="mt-3"></div>`);
     }
 
+    /* First 10-digit mobile in a cell: "+91 98694 00400", "098694-00400",
+       "98694 00400 / 97644 11111" (takes the first). */
+    function sMobile(v) {
+      const part = String(v || '').split(/[\/,;|]| or /i)[0];
+      let d = part.replace(/\D/g, '');
+      if (d.length === 12 && d.startsWith('91')) d = d.slice(2);
+      else if (d.length === 11 && d.startsWith('0')) d = d.slice(1);
+      return d;
+    }
+
+    /* Columns are found from the header row, so any sheet works:
+       "Sr. | Company | Area | Mobile Number" or the eight-column order.
+       Columns that match nothing are kept in the call goal as "Header: value". */
+    const SALES_COLS = [
+      ['skip',      /^(sr|s\s*r|s\.?\s*no|sl|sl\.?\s*no|no|#|serial)\.?$/i],
+      ['phone',     /mobile|phone|contact\s*(no|num)|whats\s*app\s*(no|num)|^number$|cell/i],
+      ['business',  /company|business|shop|firm|store|brand|organi[sz]ation|outlet|restaurant|hotel|party|dealer/i],
+      ['name',      /contact\s*person|person|owner|^name$|contact\s*name|customer|^contact$/i],
+      ['area',      /^area$|locality|location|^city$|^place$/i],
+      ['area2',     /region|address|city|zone/i],
+      ['buyerType', /type|category|segment/i],
+      ['language',  /language|^lang/i],
+      ['source',    /source/i],
+      ['goal',      /goal|note|remark|comment|requirement|product|interest/i]
+    ];
+    function salesSplit(line) {
+      if (line.includes('\t')) return line.split('\t').map(x => x.trim());
+      if (line.includes(',')) return line.split(',').map(x => x.trim());
+      return line.split(/\s{2,}/).map(x => x.trim());
+    }
+    function salesHeaderMap(cells) {
+      if (cells.some(c => sMobile(c).length >= 10)) return null;
+      const map = {}; let hits = 0;
+      cells.forEach((h, i) => {
+        for (const [f, re] of SALES_COLS) {
+          if (re.test(h.trim())) { if (!(f in map) || f === 'skip') { if (f !== 'skip') map[f] = i; else (map.skip = map.skip || []).push(i); hits++; } return; }
+        }
+      });
+      return hits >= 2 && ('phone' in map) ? map : null;
+    }
+
     function salesPreview() {
       const ta = document.getElementById('sales-paste'); if (!ta) return;
       const known = new Set(salesLeads.map(l => sPh(l.phone)));
       const seen = new Set();
-      salesParsed = ta.value.split(/\r?\n/).map(x => x.trim()).filter(Boolean).map(line => {
-        let c = line.includes('\t') ? line.split('\t') : line.split(',');
-        c = c.map(x => x.trim());
-        if (!line.includes('\t') && c.length > 8) c = c.slice(0, 7).concat([c.slice(7).join(', ')]);
-        const r = { name: c[0] || '', business: c[1] || '', phone: sPh(c[2]), area: c[3] || '', buyerType: c[4] || '', language: c[5] || '', source: c[6] || '', goal: c[7] || '' };
-        if (/^name$/i.test(r.name) || /^phone$/i.test(c[2] || '')) r.skip = 'header';
-        else if (r.phone.length !== 10) r.skip = 'phone not 10 digits';
+      const lines = ta.value.split(/\r?\n/).map(x => x.replace(/\s+$/, '')).filter(x => x.trim());
+      let map = null, headers = [];
+      salesParsed = [];
+      lines.forEach(line => {
+        const c = salesSplit(line);
+        const hm = salesHeaderMap(c);
+        if (hm) { map = hm; headers = c; return; }
+        let r;
+        if (map) {
+          const g = f => (f in map && c[map[f]] != null) ? c[map[f]] : '';
+          /* With a real Area column, a Region/Address column is kept as a note. */
+          const used = new Set(Object.entries(map).filter(([k]) => !(k === 'area2' && 'area' in map)).flatMap(([k, v]) => Array.isArray(v) ? v : [v]));
+          const extras = c.map((v, i) => (!used.has(i) && v && !/^\d{1,4}\.?$/.test(v)) ? (headers[i] ? headers[i] + ': ' : '') + v : '').filter(Boolean);
+          r = { name: g('name'), business: g('business'), phone: sMobile(g('phone')), area: g('area') || g('area2'), buyerType: g('buyerType'),
+                language: g('language'), source: g('source'), goal: [g('goal')].concat(extras).filter(Boolean).join(' · ') };
+        } else if (sMobile(c[2]).length === 10) {
+          r = { name: c[0] || '', business: c[1] || '', phone: sMobile(c[2]), area: c[3] || '', buyerType: c[4] || '', language: c[5] || '', source: c[6] || '', goal: c.slice(7).join(', ') };
+        } else {
+          /* No header and not the standard order: find the mobile, take the
+             text cells around it as business and area. */
+          const pi = c.findIndex(v => sMobile(v).length === 10);
+          const txt = c.filter((v, i) => i !== pi && /[A-Za-z\u0900-\u097F]/.test(v));
+          r = { name: '', business: txt[0] || '', phone: pi >= 0 ? sMobile(c[pi]) : '', area: txt[1] || '', buyerType: '', language: '', source: '', goal: txt.slice(2).join(' · ') };
+        }
+        if (r.phone.length !== 10 || !/^[6-9]/.test(r.phone)) r.skip = 'no 10-digit mobile found';
         else if (known.has(r.phone)) r.skip = 'already in leads';
         else if (seen.has(r.phone)) r.skip = 'repeated in paste';
+        else if (!r.name && !r.business) r.skip = 'no name or business';
         seen.add(r.phone);
-        return r;
-      }).filter(r => r.skip !== 'header');
+        salesParsed.push(r);
+      });
       const ok = salesParsed.filter(r => !r.skip);
       const box = document.getElementById('sales-preview');
       if (!salesParsed.length) { box.innerHTML = ''; return; }

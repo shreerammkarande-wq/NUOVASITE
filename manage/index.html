@@ -1162,6 +1162,20 @@
       </div>
     </div>
 
+
+    <!-- ── Sales tab — owners only (telesales leads, calls, orders) ─────── -->
+    <div id="view-sales" class="hidden space-y-4">
+      <div class="flex items-center justify-between gap-2 bg-white p-3 rounded-2xl border border-rose-100 shadow-xl">
+        <div class="min-w-0">
+          <h3 class="text-xs font-black text-[#1A1A1A]"><i class="fa-solid fa-headset text-[10px] text-[#C0392B] mr-1"></i>Telesales</h3>
+          <p class="text-[10px] text-gray-500">Leads, calls and orders from the Nuova Sales app</p>
+        </div>
+        <a href="/sales/" target="_blank" class="px-2.5 py-1 rounded-lg bg-gray-100 text-gray-700 text-[11px] font-bold">Open sales app</a>
+      </div>
+      <div class="flex gap-1.5 overflow-x-auto pb-1" id="sales-subnav"></div>
+      <div id="sales-body"></div>
+    </div>
+
   </main>
 
   <!-- Bottom Navigation -->
@@ -1175,6 +1189,9 @@
     <button onclick="switchTab('customers')" id="nav-cust" class="flex flex-col items-center gap-1 text-gray-400">
       <i class="fa-solid fa-users text-lg"></i><span class="text-[10px]">Buyers</span>
     </button>
+    <button onclick="switchTab('sales')" id="nav-sales" class="hidden flex-col items-center gap-1 text-gray-400">
+      <i class="fa-solid fa-headset text-lg"></i><span class="text-[10px]">Sales</span>
+    </button>
     <button onclick="switchTab('private')" id="nav-priv" class="hidden flex-col items-center gap-1 text-gray-400">
       <i class="fa-solid fa-lock text-lg"></i><span class="text-[10px]">Private</span>
     </button>
@@ -1185,6 +1202,7 @@
     <button onclick="switchTab('dashboard')" id="desk-dash" class="px-4 py-1.5 rounded-full text-xs font-bold bg-[#C0392B] text-white">Dashboard</button>
     <button onclick="switchTab('records')" id="desk-rec" class="px-4 py-1.5 rounded-full text-xs font-bold text-gray-600 hover:bg-rose-50">Daily Records</button>
     <button onclick="switchTab('customers')" id="desk-cust" class="px-4 py-1.5 rounded-full text-xs font-bold text-gray-600 hover:bg-rose-50">Customer Directory</button>
+    <button onclick="switchTab('sales')" id="desk-sales" class="hidden px-4 py-1.5 rounded-full text-xs font-bold text-gray-600 hover:bg-rose-50"><i class="fa-solid fa-headset text-[10px] mr-1"></i>Sales</button>
     <button onclick="switchTab('private')" id="desk-priv" class="hidden px-4 py-1.5 rounded-full text-xs font-bold text-gray-600 hover:bg-rose-50"><i class="fa-solid fa-lock text-[10px] mr-1"></i>Private</button>
     <button onclick="sjiLogout()" title="Sign out" class="px-3 py-1.5 rounded-full text-xs font-bold text-gray-500 hover:bg-gray-100 hover:text-[#C0392B] ml-1">
       <i class="fa-solid fa-right-from-bracket"></i>
@@ -2387,6 +2405,7 @@ const CATALOG_RATES = {
           });
 
           if (sjiIsOwner()) {
+            try { salesStartListeners(); } catch (e) { console.warn('Sales listeners:', e); }
             db.collection('private').onSnapshot(snap => {
               if (!snap) return;
               const remote = [];
@@ -2429,16 +2448,19 @@ const CATALOG_RATES = {
          directly from the console — not that it would help them, since the
          server refuses the data anyway, but there is no reason to draw it. */
       if (tab === 'private' && !sjiIsOwner()) tab = 'dashboard';
+      if (tab === 'sales' && !sjiIsOwner()) tab = 'dashboard';
 
       document.getElementById('view-dashboard').classList.toggle('hidden', tab !== 'dashboard');
       document.getElementById('view-records').classList.toggle('hidden', tab !== 'records');
       document.getElementById('view-customers').classList.toggle('hidden', tab !== 'customers');
       const pv = document.getElementById('view-private');
       if (pv) pv.classList.toggle('hidden', tab !== 'private');
+      const sv = document.getElementById('view-sales');
+      if (sv) sv.classList.toggle('hidden', tab !== 'sales');
 
 
-      ['dash', 'rec', 'cust', 'priv'].forEach(t => {
-        const active = (t === 'dash' && tab === 'dashboard') || (t === 'rec' && tab === 'records') || (t === 'cust' && tab === 'customers') || (t === 'priv' && tab === 'private');
+      ['dash', 'rec', 'cust', 'sales', 'priv'].forEach(t => {
+        const active = (t === 'dash' && tab === 'dashboard') || (t === 'rec' && tab === 'records') || (t === 'cust' && tab === 'customers') || (t === 'sales' && tab === 'sales') || (t === 'priv' && tab === 'private');
         const navBtn = document.getElementById('nav-' + t);
         const deskBtn = document.getElementById('desk-' + t);
         if (navBtn) navBtn.className = active ? 'flex flex-col items-center gap-1 text-[#C0392B] font-bold' : 'flex flex-col items-center gap-1 text-gray-400';
@@ -2446,6 +2468,7 @@ const CATALOG_RATES = {
       });
       if (tab === 'records') renderFilteredRecords();
       if (tab === 'private') renderPrivate();
+      if (tab === 'sales') renderSales();
       syncAiVisibility(tab);
     }
 
@@ -5331,6 +5354,9 @@ function getAllCustomerList() {
         nav.classList.toggle('flex', owner);
       }
       if (desk) desk.classList.toggle('hidden', !owner);
+      const sNav = document.getElementById('nav-sales'), sDesk = document.getElementById('desk-sales');
+      if (sNav) { sNav.classList.toggle('hidden', !owner); sNav.classList.toggle('flex', owner); }
+      if (sDesk) sDesk.classList.toggle('hidden', !owner);
       if (!owner) lockPrivate();
     }
 
@@ -7911,6 +7937,9 @@ function getAllCustomerList() {
          next form they open and attach itself to a different purchase. */
       pendingReceipt = null;
       pendingInvoice = null;
+      /* An order opened from the Sales tab and then abandoned must not
+         link itself to the next order typed by hand. */
+      window.__salesLink = null;
     }
 
     function openModal(type, targetParam = '') {
@@ -9052,6 +9081,9 @@ function getAllCustomerList() {
 
     async function saveOrder(e) {
       e.preventDefault();
+      /* Taken now: saveEntry closes the modal, which clears the link. */
+      const salesLink = (!editingLogId && window.__salesLink) ? window.__salesLink : null;
+      window.__salesLink = null;
       let cust = document.getElementById('ord-cust-select').value;
       let city = '';
       let phone = '';
@@ -9171,8 +9203,10 @@ function getAllCustomerList() {
         extraCharges: extra > 0 ? extra : 0,
         extraNote: extra > 0 ? (extraNote || 'Other charges') : '',
         totalAmount: billTotal,
+        ...(salesLink ? { salesOrderId: salesLink } : {}),
         date: document.getElementById('ord-date').value
       });
+      if (salesLink && typeof salesLinkOrder === 'function') salesLinkOrder(salesLink, saveEntry.lastId);
     }
 
     function savePackaging(e) {
@@ -10720,6 +10754,323 @@ function getAllCustomerList() {
     <button onclick="sjCloseIos()" style="width:100%;margin-top:16px;padding:13px;border:0;border-radius:11px;background:#C0392B;color:#fff;font-size:13px;font-weight:800;letter-spacing:.1em;text-transform:uppercase;cursor:pointer">Got it</button>
   </div>
 </div>
+
+
+  <script>
+    /* ══════════════ TELESALES (owners only) ════════════════════════════
+       Three collections, written by the Nuova Sales app at /sales/:
+         salesLeads   one per lead, assigned to a sales person by email
+         salesCalls   one per call, so call counts are exact
+         salesOrders  orders she takes; an owner adds each to Records here
+       The Firestore rules keep all three away from everyone except the
+       owners and the one sales person each lead is assigned to.
+
+       SALES_AGENTS must match the list in /sales/index.html and
+       salesAgentEmails() in the Firestore rules. */
+    const SALES_AGENTS = {
+      'shraddha.replace.me@gmail.com': 'Shraddha'
+    };
+    const SALES_DAILY_TARGET = 50, SALES_MONTH_ORDER_TARGET = 50;
+    const SALES_RATE_FIRST = 0.05, SALES_RATE_REPEAT = 0.03;   // telesales agreement, clause 7.2
+    const SALES_CLOSED = ['Not interested', 'Do not call'];
+
+    let salesLeads = [], salesCalls = [], salesOrders = [];
+    let salesSub = 'overview', salesParsed = [], salesOpenLead = null;
+    let salesStarted = false;
+    window.__salesLink = null;
+
+    function salesStartListeners() {
+      if (salesStarted || !db || !sjiIsOwner()) return;
+      salesStarted = true;
+      /* Data arriving must not wipe what the owner is typing: on the
+         assign and leads screens only the lists are redrawn. */
+      const redraw = () => {
+        const v = document.getElementById('view-sales');
+        if (!v || v.classList.contains('hidden')) return;
+        if (salesSub === 'assign' && document.getElementById('sales-paste')) return salesPreview();
+        if (salesSub === 'leads' && document.getElementById('sales-llist')) return salesRenderLeadList();
+        renderSales();
+      };
+      db.collection('salesLeads').onSnapshot(s => { salesLeads = []; s.forEach(d => salesLeads.push({ id: d.id, ...d.data() })); redraw(); }, e => console.warn('salesLeads', e.message));
+      db.collection('salesCalls').onSnapshot(s => { salesCalls = []; s.forEach(d => salesCalls.push({ id: d.id, ...d.data() })); redraw(); }, e => console.warn('salesCalls', e.message));
+      db.collection('salesOrders').onSnapshot(s => { salesOrders = []; s.forEach(d => salesOrders.push({ id: d.id, ...d.data() })); redraw(); }, e => console.warn('salesOrders', e.message));
+    }
+
+    const sEsc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const sRs = n => '₹' + Math.round(Number(n) || 0).toLocaleString('en-IN');
+    const sPh = p => { const s = String(p || '').replace(/\D/g, ''); return s.length > 10 ? s.slice(-10) : s; };
+    const sNice = s => { if (!s) return ''; const [y, m, d] = s.split('-'); return d + '/' + m + '/' + y.slice(2); };
+    const sAgent = e => SALES_AGENTS[e] || e || '';
+    function sAddDays(n) { const d = new Date(); d.setDate(d.getDate() + n); const p = x => String(x).padStart(2, '0'); return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()); }
+    function sCommission(o) {
+      if (o.status !== 'entered' || !o.paid) return 0;
+      const r = o.orderType === 'First order' ? SALES_RATE_FIRST : (o.orderType === 'Repeat (within 6 months)' ? SALES_RATE_REPEAT : 0);
+      return (Number(o.amount) || 0) * r;
+    }
+    const sCard = inner => `<div class="bg-white p-3 rounded-2xl border border-rose-100 shadow-xl">${inner}</div>`;
+    const sStat = (label, val, tone) => `<div class="bg-white p-2.5 rounded-xl border border-rose-100 text-center"><div class="text-lg font-black ${tone || 'text-[#1A1A1A]'}">${val}</div><div class="text-[10px] text-gray-500 font-bold uppercase">${label}</div></div>`;
+
+    function salesGo(t) { salesSub = t; renderSales(); }
+
+    function renderSales() {
+      if (!sjiIsOwner()) return;
+      salesStartListeners();
+      const pending = salesOrders.filter(o => o.status === 'pending').length;
+      const tabs = [['overview', 'Overview'], ['assign', 'Assign leads'], ['orders', 'Orders' + (pending ? ' (' + pending + ')' : '')], ['leads', 'All leads'], ['commission', 'Commission']];
+      document.getElementById('sales-subnav').innerHTML = tabs.map(([k, l]) =>
+        `<button onclick="salesGo('${k}')" class="shrink-0 px-3 py-1.5 rounded-full text-xs font-bold ${salesSub === k ? 'bg-[#C0392B] text-white' : 'bg-white text-gray-700 border border-rose-100'}">${l}</button>`).join('');
+      const body = document.getElementById('sales-body');
+      if (salesSub === 'overview') body.innerHTML = salesOverviewHtml();
+      if (salesSub === 'assign') body.innerHTML = salesAssignHtml();
+      if (salesSub === 'orders') body.innerHTML = salesOrdersHtml();
+      if (salesSub === 'leads') body.innerHTML = salesLeadsHtml();
+      if (salesSub === 'commission') body.innerHTML = salesCommissionHtml();
+      if (salesSub === 'assign') salesPreview();
+      if (salesSub === 'leads') salesRenderLeadList();
+    }
+
+    /* ── Overview ── */
+    function salesOverviewHtml() {
+      const dEl = document.getElementById('sales-ov-date');
+      const day = (dEl && dEl.value) || todayLocal();
+      const dc = salesCalls.filter(c => c.date === day);
+      const talked = dc.filter(c => c.callStatus === 'Talked').length;
+      const inter = dc.filter(c => c.result === 'Interested').length;
+      const samp = dc.filter(c => c.result === 'Sample wanted').length;
+      const dor = salesOrders.filter(o => o.date === day && o.status !== 'cancelled');
+      const tone = dc.length >= SALES_DAILY_TARGET ? 'text-emerald-700' : 'text-[#C0392B]';
+      const t = todayLocal();
+      const overdue = salesLeads.filter(l => l.callCount > 0 && l.nextCallDate && l.nextCallDate < t && !SALES_CLOSED.includes(l.lastResult) && l.lastCallStatus !== 'Wrong number').length;
+      const notCalled = salesLeads.filter(l => !(l.callCount > 0) && (l.assignedDate || '') <= t).length;
+      const tomorrow = salesLeads.filter(l => !(l.callCount > 0) && l.assignedDate === sAddDays(1)).length;
+
+      // last 14 working days
+      const days = {};
+      salesCalls.forEach(c => { const d = days[c.date] = days[c.date] || { c: 0, t: 0, i: 0, o: 0, v: 0 }; d.c++; if (c.callStatus === 'Talked') d.t++; if (['Interested', 'Sample wanted', 'Order placed'].includes(c.result)) d.i++; });
+      salesOrders.filter(o => o.status !== 'cancelled').forEach(o => { const d = days[o.date] = days[o.date] || { c: 0, t: 0, i: 0, o: 0, v: 0 }; d.o++; d.v += Number(o.amount) || 0; });
+      const keys = Object.keys(days).sort().reverse().slice(0, 14);
+      const rows = keys.map(k => `<tr class="border-t border-rose-50"><td class="py-1.5">${sNice(k)}</td><td class="text-right ${days[k].c >= SALES_DAILY_TARGET ? 'text-emerald-700' : 'text-[#C0392B]'} font-bold">${days[k].c}</td><td class="text-right">${days[k].t}</td><td class="text-right">${days[k].i}</td><td class="text-right">${days[k].o}</td><td class="text-right">${sRs(days[k].v)}</td></tr>`).join('');
+
+      // objections this month
+      const m = t.slice(0, 7), obj = {};
+      salesCalls.filter(c => (c.date || '').startsWith(m) && c.objection && c.objection !== 'None').forEach(c => obj[c.objection] = (obj[c.objection] || 0) + 1);
+      const objRows = Object.entries(obj).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<div class="flex justify-between text-xs py-0.5"><span>${sEsc(k)}</span><b>${v}</b></div>`).join('') || '<p class="text-xs text-gray-400">None recorded yet.</p>';
+
+      // pipeline
+      const pipe = [['Not called', salesLeads.filter(l => !(l.callCount > 0)).length], ['Interested', salesLeads.filter(l => l.lastResult === 'Interested').length], ['Sample wanted', salesLeads.filter(l => l.lastResult === 'Sample wanted').length], ['Ordered', salesLeads.filter(l => l.lastResult === 'Order placed').length], ['Call later', salesLeads.filter(l => l.lastResult === 'Call later').length], ['Closed', salesLeads.filter(l => SALES_CLOSED.includes(l.lastResult) || l.lastCallStatus === 'Wrong number').length]];
+
+      return `
+        <div class="flex items-center gap-2"><input type="date" id="sales-ov-date" value="${day}" onchange="renderSales()" class="p-2 text-xs rounded-xl border"><span class="text-[11px] text-gray-500">Target ${SALES_DAILY_TARGET} calls a day</span></div>
+        <div class="grid grid-cols-3 sm:grid-cols-6 gap-2">
+          ${sStat('Calls', dc.length, tone)}${sStat('Talked', talked)}${sStat('Interested', inter)}${sStat('Samples', samp)}${sStat('Orders', dor.length)}${sStat('Value', sRs(dor.reduce((s, o) => s + (Number(o.amount) || 0), 0)))}
+        </div>
+        <div class="grid grid-cols-3 gap-2">
+          ${sStat('Not called yet', notCalled)}${sStat('Follow-ups overdue', overdue, overdue ? 'text-[#C0392B]' : '')}${sStat('Ready for tomorrow', tomorrow, tomorrow >= 30 ? 'text-emerald-700' : 'text-amber-700')}
+        </div>
+        ${sCard(`<h4 class="text-xs font-black mb-2">Last 14 days</h4>
+          <table class="w-full text-xs"><tr class="text-[10px] text-gray-500 uppercase"><th class="text-left">Date</th><th class="text-right">Calls</th><th class="text-right">Talked</th><th class="text-right">Interested</th><th class="text-right">Orders</th><th class="text-right">Value</th></tr>${rows || '<tr><td colspan="6" class="py-3 text-center text-gray-400">No calls yet.</td></tr>'}</table>`)}
+        <div class="grid sm:grid-cols-2 gap-3">
+          ${sCard(`<h4 class="text-xs font-black mb-2">Lead pipeline</h4>${pipe.map(([k, v]) => `<div class="flex justify-between text-xs py-0.5"><span>${k}</span><b>${v}</b></div>`).join('')}`)}
+          ${sCard(`<h4 class="text-xs font-black mb-2">Objections this month</h4>${objRows}`)}
+        </div>`;
+    }
+
+    /* ── Assign leads ── */
+    function salesAssignHtml() {
+      const agents = Object.entries(SALES_AGENTS).map(([e, n]) => `<option value="${sEsc(e)}">${sEsc(n)}</option>`).join('');
+      return sCard(`
+        <h4 class="text-xs font-black mb-1">Paste leads</h4>
+        <p class="text-[11px] text-gray-500 mb-2">Copy rows from Excel or Google Sheets and paste here, one lead per line, columns in this order:<br><b>Name · Business · Phone · Area · Buyer type · Language · Source · Call goal</b>. A header row is skipped. Numbers already in the list are skipped.</p>
+        <textarea id="sales-paste" rows="7" oninput="salesPreview()" class="w-full p-2 text-xs rounded-xl border font-mono" placeholder="Ganesh Patil	Ganesh Kirana	9800000000	Manjri	Kirana store	Marathi	Public listing	Offer groundnut 1 L"></textarea>
+        <div class="grid grid-cols-2 gap-2 mt-2">
+          <label class="text-[11px] font-bold text-gray-600">Assign to<select id="sales-agent" class="w-full p-2 text-xs rounded-xl border mt-1">${agents}</select></label>
+          <label class="text-[11px] font-bold text-gray-600">Calling date<input type="date" id="sales-adate" value="${sAddDays(1)}" class="w-full p-2 text-xs rounded-xl border mt-1"></label>
+        </div>
+        <div id="sales-preview" class="mt-3"></div>`);
+    }
+
+    function salesPreview() {
+      const ta = document.getElementById('sales-paste'); if (!ta) return;
+      const known = new Set(salesLeads.map(l => sPh(l.phone)));
+      const seen = new Set();
+      salesParsed = ta.value.split(/\r?\n/).map(x => x.trim()).filter(Boolean).map(line => {
+        let c = line.includes('\t') ? line.split('\t') : line.split(',');
+        c = c.map(x => x.trim());
+        if (!line.includes('\t') && c.length > 8) c = c.slice(0, 7).concat([c.slice(7).join(', ')]);
+        const r = { name: c[0] || '', business: c[1] || '', phone: sPh(c[2]), area: c[3] || '', buyerType: c[4] || '', language: c[5] || '', source: c[6] || '', goal: c[7] || '' };
+        if (/^name$/i.test(r.name) || /^phone$/i.test(c[2] || '')) r.skip = 'header';
+        else if (r.phone.length !== 10) r.skip = 'phone not 10 digits';
+        else if (known.has(r.phone)) r.skip = 'already in leads';
+        else if (seen.has(r.phone)) r.skip = 'repeated in paste';
+        seen.add(r.phone);
+        return r;
+      }).filter(r => r.skip !== 'header');
+      const ok = salesParsed.filter(r => !r.skip);
+      const box = document.getElementById('sales-preview');
+      if (!salesParsed.length) { box.innerHTML = ''; return; }
+      box.innerHTML = `
+        <div class="text-xs mb-2"><b class="text-emerald-700">${ok.length} ready</b>${salesParsed.length - ok.length ? ' · <b class="text-[#C0392B]">' + (salesParsed.length - ok.length) + ' skipped</b>' : ''}</div>
+        <div class="max-h-64 overflow-auto border rounded-xl"><table class="w-full text-[11px]">
+          <tr class="bg-rose-50 text-left"><th class="p-1.5">Name / business</th><th>Phone</th><th>Area</th><th>Type</th><th></th></tr>
+          ${salesParsed.map(r => `<tr class="border-t ${r.skip ? 'text-gray-400' : ''}"><td class="p-1.5">${sEsc(r.name)}<br><span class="text-gray-500">${sEsc(r.business)}</span></td><td>${sEsc(r.phone)}</td><td>${sEsc(r.area)}</td><td>${sEsc(r.buyerType)}</td><td class="text-[#C0392B]">${r.skip ? sEsc(r.skip) : ''}</td></tr>`).join('')}
+        </table></div>
+        <button onclick="salesSaveLeads()" ${ok.length ? '' : 'disabled'} class="mt-3 w-full py-2.5 rounded-xl bg-[#C0392B] text-white text-sm font-bold disabled:opacity-40">Assign ${ok.length} lead${ok.length === 1 ? '' : 's'}</button>`;
+    }
+
+    async function salesSaveLeads() {
+      const ok = salesParsed.filter(r => !r.skip);
+      if (!ok.length || !db) return;
+      const agent = document.getElementById('sales-agent').value;
+      const adate = document.getElementById('sales-adate').value || sAddDays(1);
+      const by = (sjiUser && sjiUser.email) || '';
+      try {
+        for (let i = 0; i < ok.length; i += 400) {
+          const batch = db.batch();
+          ok.slice(i, i + 400).forEach(r => batch.set(db.collection('salesLeads').doc(), {
+            name: r.name.slice(0, 80), business: r.business.slice(0, 80), phone: r.phone, area: r.area.slice(0, 60),
+            buyerType: r.buyerType.slice(0, 40), language: r.language.slice(0, 20), source: r.source.slice(0, 60), goal: r.goal.slice(0, 300),
+            assignedTo: agent, assignedDate: adate, createdBy: by, createdAt: Date.now(), callCount: 0
+          }));
+          await batch.commit();
+        }
+        document.getElementById('sales-paste').value = '';
+        salesParsed = [];
+        alert(ok.length + ' leads assigned to ' + sAgent(agent) + ' for ' + sNice(adate) + '.');
+        renderSales();
+      } catch (e) { alert('Could not save the leads: ' + (e.code || e.message)); }
+    }
+
+    /* ── Orders ── */
+    function salesOrdersHtml() {
+      const pend = salesOrders.filter(o => o.status === 'pending').sort((a, b) => (b.at || 0) - (a.at || 0));
+      const done = salesOrders.filter(o => o.status !== 'pending').sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 60);
+      const pCard = o => `
+        <div class="border border-amber-200 bg-amber-50/50 rounded-xl p-2.5 mb-2 text-xs">
+          <div class="flex justify-between gap-2"><b>${sEsc(o.customer)}</b><b>${sRs(o.amount)}</b></div>
+          <div class="text-gray-600">${sEsc(o.phone)} · ${sEsc(o.city)} · ${sNice(o.date)} · by ${sEsc(sAgent(o.by))}</div>
+          <div class="mt-1">${sEsc(o.items)}</div>
+          ${o.address ? `<div class="text-gray-500 mt-0.5">${sEsc(o.address)}</div>` : ''}
+          <div class="text-gray-500 mt-0.5">${sEsc(o.orderType)} · ${sEsc(o.payment)}</div>
+          <div class="flex gap-2 mt-2">
+            <button onclick="salesToRecords('${o.id}')" class="flex-1 py-1.5 rounded-lg bg-[#C0392B] text-white font-bold">Add to Records</button>
+            <button onclick="salesCancelOrder('${o.id}')" class="px-3 py-1.5 rounded-lg bg-gray-100 text-gray-700 font-bold">Cancel</button>
+          </div>
+        </div>`;
+      const dRow = o => `<tr class="border-t border-rose-50"><td class="py-1.5">${sNice(o.date)}</td><td>${sEsc(o.customer)}<br><span class="text-gray-400">${sEsc(o.orderType)}</span></td><td class="text-right">${sRs(o.amount)}</td>
+        <td class="text-right">${o.status === 'cancelled' ? '<span class="text-gray-400">Cancelled</span>' :
+          `<button onclick="salesTogglePaid('${o.id}', ${!o.paid})" class="px-2 py-0.5 rounded-lg text-[10px] font-bold ${o.paid ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-100 text-gray-600'}">${o.paid ? 'Paid' : 'Mark paid'}</button>`}</td></tr>`;
+      return sCard(`<h4 class="text-xs font-black mb-2">Waiting to be added to Records (${pend.length})</h4>${pend.length ? pend.map(pCard).join('') : '<p class="text-xs text-gray-400">No new orders.</p>'}
+        <p class="text-[10px] text-gray-500">Add to Records opens the usual order form with the customer filled in. Pick the products and rates as normal and save; the order is then linked here.</p>`) +
+        sCard(`<h4 class="text-xs font-black mb-2">Entered orders</h4><p class="text-[10px] text-gray-500 mb-1">Commission counts only on orders marked paid.</p>
+          <table class="w-full text-xs">${done.length ? done.map(dRow).join('') : '<tr><td class="py-3 text-center text-gray-400">None yet.</td></tr>'}</table>`);
+    }
+
+    function salesToRecords(id) {
+      const o = salesOrders.find(x => x.id === id); if (!o) return;
+      const match = (typeof customers !== 'undefined' ? customers : []).find(c => (c.name || '').trim().toLowerCase() === (o.customer || '').trim().toLowerCase()
+        || (sPh(c.phone) && sPh(c.phone) === sPh(o.phone)));
+      if (match) openModal('order', match.name);
+      else {
+        openModal('order');
+        const sel = document.getElementById('ord-cust-select');
+        if (sel) { sel.value = '__NEW__'; toggleNewCustInput(); }
+        const set = (i, v) => { const el = document.getElementById(i); if (el) el.value = v || ''; };
+        set('ord-new-cust', o.customer); set('ord-new-city', o.city); set('ord-new-phone', o.phone);
+      }
+      window.__salesLink = id;
+      const mb = document.getElementById('modal-body');
+      if (mb) mb.insertAdjacentHTML('afterbegin', `<div class="mb-3 p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px]">
+        <b>From ${sEsc(sAgent(o.by))}:</b> ${sEsc(o.items)} · quoted <b>${sRs(o.amount)}</b> · ${sEsc(o.payment)}${o.address ? '<br>Address: ' + sEsc(o.address) : ''}</div>`);
+    }
+
+    function salesCancelOrder(id) {
+      if (!confirm('Cancel this order? It will not count for commission.')) return;
+      db.collection('salesOrders').doc(id).update({ status: 'cancelled', cancelledBy: (sjiUser && sjiUser.email) || '', cancelledAt: Date.now() }).catch(e => alert(e.code || e.message));
+    }
+    function salesTogglePaid(id, val) {
+      db.collection('salesOrders').doc(id).update({ paid: !!val, paidMarkedBy: (sjiUser && sjiUser.email) || '', paidMarkedAt: Date.now() }).catch(e => alert(e.code || e.message));
+    }
+    /* Called from saveOrder once the order is in Records. */
+    function salesLinkOrder(salesId, recordId) {
+      if (!salesId || !db) return;
+      db.collection('salesOrders').doc(salesId).update({ status: 'entered', recordId: recordId || '', enteredBy: (sjiUser && sjiUser.email) || '', enteredAt: Date.now() })
+        .catch(e => alert('The order was saved in Records, but the sales link failed: ' + (e.code || e.message)));
+    }
+
+    /* ── All leads ── */
+    function salesLeadsHtml() {
+      const opts = [['all', 'All'], ['notcalled', 'Not called'], ['Interested', 'Interested'], ['Sample wanted', 'Sample wanted'], ['Order placed', 'Order placed'], ['Call later', 'Call later'], ['closed', 'Closed']]
+        .map(([v, l]) => `<option value="${v}">${l}</option>`).join('');
+      return sCard(`
+        <div class="flex gap-2 mb-2"><input id="sales-lq" oninput="clearTimeout(window.__slq); window.__slq = setTimeout(salesRenderLeadList, 250)" placeholder="Search name, shop, area, phone" class="flex-1 p-2 text-xs rounded-xl border">
+          <select id="sales-lf" onchange="salesRenderLeadList()" class="p-2 text-xs rounded-xl border">${opts}</select></div>
+        <div id="sales-llist"></div>`);
+    }
+    function salesRenderLeadList() {
+      const box = document.getElementById('sales-llist'); if (!box) return;
+      const q = (document.getElementById('sales-lq').value || '').toLowerCase().trim(), f = document.getElementById('sales-lf').value;
+      let list = salesLeads.slice();
+      if (f === 'notcalled') list = list.filter(l => !(l.callCount > 0));
+      else if (f === 'closed') list = list.filter(l => SALES_CLOSED.includes(l.lastResult) || l.lastCallStatus === 'Wrong number');
+      else if (f !== 'all') list = list.filter(l => l.lastResult === f);
+      if (q) list = list.filter(l => [l.name, l.business, l.area, l.phone, l.buyerType].join(' ').toLowerCase().includes(q));
+      list.sort((a, b) => (b.lastCallAt || b.createdAt || 0) - (a.lastCallAt || a.createdAt || 0));
+      const row = l => {
+        const open = salesOpenLead === l.id;
+        const hist = open ? (salesCalls.filter(c => c.leadId === l.id).sort((a, b) => (b.at || 0) - (a.at || 0))
+          .map(c => `<div class="text-[11px] border-l-2 border-rose-200 pl-2 mb-1"><b>${sNice(c.date)}</b> ${sEsc(c.callStatus)}${c.result ? ' · ' + sEsc(c.result) : ''}${c.objection && c.objection !== 'None' ? ' · ' + sEsc(c.objection) : ''}${c.remarks ? '<br>' + sEsc(c.remarks) : ''}</div>`).join('') || '<p class="text-[11px] text-gray-400">No calls yet.</p>') : '';
+        return `<div class="border-t border-rose-50 py-2 text-xs">
+          <div class="flex justify-between gap-2 cursor-pointer" onclick="salesOpenLead = salesOpenLead === '${l.id}' ? null : '${l.id}'; salesRenderLeadList()">
+            <div class="min-w-0"><b>${sEsc(l.name || l.business)}</b> <span class="text-gray-500">${sEsc(l.business && l.name ? l.business : '')}</span><br>
+              <span class="text-gray-500">${sEsc(sPh(l.phone))} · ${sEsc(l.area)} · ${sEsc(l.buyerType)}${l.createdBy === l.assignedTo ? ' · <span class="text-amber-700 font-bold">found by ' + sEsc(sAgent(l.assignedTo)) + '</span>' : ''}</span></div>
+            <div class="text-right shrink-0"><span class="font-bold">${sEsc(l.lastResult || (l.callCount > 0 ? l.lastCallStatus : 'Not called'))}</span><br><span class="text-gray-400">${l.callCount || 0} calls${l.nextCallDate ? ' · next ' + sNice(l.nextCallDate) : ''}</span></div>
+          </div>
+          ${open ? `<div class="mt-2">${l.goal ? '<div class="text-[11px] mb-1"><b>Goal:</b> ' + sEsc(l.goal) + '</div>' : ''}${hist}
+            <button onclick="salesDeleteLead('${l.id}')" class="mt-1 px-2 py-1 rounded-lg bg-gray-100 text-[10px] font-bold text-gray-600">Delete lead</button></div>` : ''}
+        </div>`;
+      };
+      box.innerHTML = `<div class="text-[10px] text-gray-500 mb-1">${list.length} of ${salesLeads.length} leads</div>` +
+        (list.slice(0, 300).map(row).join('') || '<p class="text-xs text-gray-400 py-3 text-center">No leads.</p>');
+    }
+    function salesDeleteLead(id) {
+      if (!confirm('Delete this lead? Its call history stays in the call log.')) return;
+      db.collection('salesLeads').doc(id).delete().catch(e => alert(e.code || e.message));
+    }
+
+    /* ── Commission ── */
+    function salesCommissionHtml() {
+      const mEl = document.getElementById('sales-cm');
+      const m = (mEl && mEl.value) || todayLocal().slice(0, 7);
+      const mo = salesOrders.filter(o => (o.date || '').startsWith(m) && o.status !== 'cancelled').sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+      const per = {};
+      mo.forEach(o => { const p = per[o.by] = per[o.by] || { n: 0, v: 0, c: 0, paid: 0 }; p.n++; p.v += Number(o.amount) || 0; p.c += sCommission(o); if (o.status === 'entered' && o.paid) p.paid++; });
+      const callsM = salesCalls.filter(c => (c.date || '').startsWith(m));
+      const rows = mo.map(o => `<tr class="border-t border-rose-50"><td class="py-1">${sNice(o.date)}</td><td>${sEsc(o.customer)}</td><td>${sEsc(o.orderType === 'First order' ? 'First' : o.orderType === 'Repeat (within 6 months)' ? 'Repeat' : 'Other')}</td><td class="text-right">${sRs(o.amount)}</td><td class="text-right">${o.status === 'entered' && o.paid ? sRs(sCommission(o)) : '<span class="text-gray-400">' + (o.status === 'pending' ? 'not entered' : 'unpaid') + '</span>'}</td></tr>`).join('');
+      const summary = Object.entries(per).map(([e, p]) => `<div class="flex justify-between text-xs py-0.5"><span>${sEsc(sAgent(e))}: ${p.n} orders (${p.paid} paid), ${callsM.filter(c => c.by === e).length} calls</span><b>${sRs(p.c)}</b></div>`).join('') || '<p class="text-xs text-gray-400">No orders this month.</p>';
+      return sCard(`
+        <div class="flex items-center gap-2 mb-2"><input type="month" id="sales-cm" value="${m}" onchange="renderSales()" class="p-2 text-xs rounded-xl border">
+          <button onclick="salesCopyStatement()" class="px-3 py-2 rounded-xl bg-[#C0392B] text-white text-xs font-bold">Copy statement</button></div>
+        <p class="text-[10px] text-gray-500 mb-2">First order ${SALES_RATE_FIRST * 100}%, repeat within 6 months ${SALES_RATE_REPEAT * 100}% (agreement clause 7.2). Only orders entered in Records and marked paid count. Monthly target ${SALES_MONTH_ORDER_TARGET} orders. Statement due by the 3rd (clause 7.3).</p>
+        ${summary}
+        <table class="w-full text-xs mt-3"><tr class="text-[10px] text-gray-500 uppercase"><th class="text-left">Date</th><th class="text-left">Customer</th><th class="text-left">Type</th><th class="text-right">Value</th><th class="text-right">Commission</th></tr>${rows || ''}</table>`);
+    }
+    function salesCopyStatement() {
+      const m = document.getElementById('sales-cm').value;
+      const [y, mm] = m.split('-');
+      const label = new Date(Number(y), Number(mm) - 1, 1).toLocaleString('en-IN', { month: 'long', year: 'numeric' });
+      const out = [];
+      Object.keys(SALES_AGENTS).forEach(e => {
+        const mo = salesOrders.filter(o => o.by === e && (o.date || '').startsWith(m) && o.status === 'entered' && o.paid);
+        if (!mo.length) return;
+        out.push('Commission statement: ' + SALES_AGENTS[e] + ', ' + label);
+        mo.forEach(o => out.push(sNice(o.date) + '  ' + o.customer + '  ' + (o.orderType === 'First order' ? 'First 5%' : 'Repeat 3%') + '  ' + sRs(o.amount) + '  →  ' + sRs(sCommission(o))));
+        out.push('Total: ' + sRs(mo.reduce((s, o) => s + sCommission(o), 0)) + ' on ' + mo.length + ' paid orders');
+        out.push('');
+      });
+      const txt = out.join('\n') || 'No paid orders this month.';
+      (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(() => alert('Statement copied. Paste it in WhatsApp.'), () => prompt('Copy this statement:', txt));
+    }
+  </script>
 
 </body>
 </html>

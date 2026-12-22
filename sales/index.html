@@ -248,6 +248,12 @@
 const SALES_AGENTS = {
   'pardhishraddha1@gmail.com': 'Shraddha'
 };
+/* Owners may open this app too. They see every lead and every call, can
+   call and update any lead, and their stats show the whole team. */
+const SALES_OWNERS = {
+  'shreerammkarande@gmail.com': 'Shreeram',
+  'smitakarande1@gmail.com': 'Smita'
+};
 const DAILY_CALL_TARGET = 50;
 const RATE_FIRST = 0.05, RATE_REPEAT = 0.03;   // telesales agreement, clause 7.2
 
@@ -308,25 +314,28 @@ if (window.firebase && firebase.auth) {
   firebase.auth().onAuthStateChanged(u => {
     if (!u) { $('gate').style.display = 'flex'; return; }
     const email = String(u.email || '').toLowerCase();
-    if (!SALES_AGENTS[email]) {
+    if (!SALES_AGENTS[email] && !SALES_OWNERS[email]) {
       firebase.auth().signOut().then(() => { $('gate').style.display = 'flex'; gateErr((u.email || 'This account') + ' is not registered for Nuova Sales. Ask Shreeram to add you.'); });
       return;
     }
-    me = { email, name: SALES_AGENTS[email] };
-    $('who').textContent = me.name;
+    me = { email, name: SALES_AGENTS[email] || SALES_OWNERS[email], owner: !!SALES_OWNERS[email] };
+    $('who').textContent = me.name + (me.owner ? ' (owner, all leads)' : '');
     $('gate').style.display = 'none';
     listen();
   });
 }
 
 function listen(){
-  db.collection('salesLeads').where('assignedTo', '==', me.email).onSnapshot(s => {
+  /* An agent may only query her own documents (the rules refuse anything
+     wider); an owner reads all of them. */
+  const mine = (col, field) => me.owner ? db.collection(col) : db.collection(col).where(field, '==', me.email);
+  mine('salesLeads', 'assignedTo').onSnapshot(s => {
     leads = []; s.forEach(d => leads.push({ id: d.id, ...d.data() })); renderEverything();
   }, e => toast('Could not load leads: ' + e.code));
-  db.collection('salesCalls').where('by', '==', me.email).onSnapshot(s => {
+  mine('salesCalls', 'by').onSnapshot(s => {
     calls = []; s.forEach(d => calls.push({ id: d.id, ...d.data() })); renderEverything();
   }, e => console.warn(e));
-  db.collection('salesOrders').where('by', '==', me.email).onSnapshot(s => {
+  mine('salesOrders', 'by').onSnapshot(s => {
     orders = []; s.forEach(d => orders.push({ id: d.id, ...d.data() })); renderEverything();
   }, e => console.warn(e));
 }
@@ -344,7 +353,7 @@ function isNew(l){ return !(l.callCount > 0) && (l.assignedDate || '') <= today(
 
 function card(l, kind){
   const tel = phone10(l.phone);
-  const tags = [l.buyerType, l.area, l.language].filter(Boolean).map(t => `<span class="tag">${esc(t)}</span>`).join('');
+  const tags = [me && me.owner ? (SALES_AGENTS[l.assignedTo] || SALES_OWNERS[l.assignedTo] || l.assignedTo) : '', l.buyerType, l.area, l.language].filter(Boolean).map(t => `<span class="tag">${esc(t)}</span>`).join('');
   const extra = kind === 'due' ? `<span class="tag warn">Due ${esc(nice(l.nextCallDate))}</span>` : '';
   const res = l.lastResult ? `<span class="tag${CLOSED.includes(l.lastResult) ? ' red' : ''}">${esc(l.lastResult)}</span>` : '';
   const last = l.callCount > 0 ? `<div class="last">Last call ${esc(nice(l.lastCallDate))}: ${esc(l.lastCallStatus || '')}${l.remarks ? ' · ' + esc(l.remarks) : ''}</div>` : '';

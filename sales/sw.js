@@ -2,13 +2,14 @@
    Service worker. Bump CACHE whenever you change index.html so both
    phones pick up the new version instead of the cached one. */
 
-const CACHE = 'nuova-sales-v2';
+const CACHE = 'nuova-sales-v3';
 
 const SHELL = [
   './',
   './index.html',
   './manifest.webmanifest',
   './icons/icon-192.png',
+  './img/logo.jpg',
   './icons/icon-512.png',
   './icons/apple-touch-icon.png'
 ];

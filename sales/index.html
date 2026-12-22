@@ -20,6 +20,8 @@
     button,input,select,textarea{font-family:inherit;font-size:15px}
     header{position:sticky;top:0;z-index:20;background:var(--g);color:#fff;padding:calc(env(safe-area-inset-top) + 10px) 14px 10px;display:flex;align-items:center;justify-content:space-between;gap:10px}
     header h1{font-family:Oswald;font-weight:500;font-size:19px;margin:0;letter-spacing:.5px}
+    header .brand{display:flex;align-items:center;gap:10px}
+    header .brand img{height:38px;width:auto;background:#fff;border-radius:8px;padding:3px 6px;display:block}
     header .who{font-size:12px;opacity:.85;text-align:right}
     header button{background:transparent;border:1px solid rgba(255,255,255,.5);color:#fff;border-radius:8px;padding:4px 8px;font-size:12px}
     main{padding:12px 12px calc(env(safe-area-inset-bottom) + 84px);max-width:640px;margin:0 auto}
@@ -89,6 +91,7 @@
 
 <!-- Sign-in -->
 <div class="gate" id="gate">
+  <img src="img/logo.jpg" alt="Nuova" style="height:70px;background:#fff;border-radius:12px;padding:6px 10px;margin-bottom:14px">
   <h1>Nuova Sales</h1>
   <p>Sign in with the Google account Nuova has registered for you.</p>
   <button id="loginBtn" onclick="login()">Sign in with Google</button>
@@ -96,7 +99,7 @@
 </div>
 
 <header>
-  <h1>Nuova Sales</h1>
+  <div class="brand"><img src="img/logo.jpg" alt="Nuova"><h1>Sales</h1></div>
   <div class="who"><span id="who"></span><br><button onclick="logout()">Sign out</button></div>
 </header>
 

@@ -538,6 +538,22 @@
         <div id="lab-grid" class="grid grid-cols-2 sm:grid-cols-4 gap-2"></div>
       </div>
 
+      <!-- Batch register: one row per crushing batch -->
+      <div class="bg-white p-4 rounded-2xl border border-rose-100 shadow-xl space-y-2">
+        <div class="flex items-center justify-between gap-2 border-b border-gray-100 pb-2 flex-wrap">
+          <div class="flex items-baseline gap-2 flex-wrap min-w-0">
+            <h3 class="text-xs font-black text-[#1A1A1A]"><i class="fa-solid fa-barcode text-[#C0392B] mr-1"></i>Batch Register</h3>
+            <span id="batch-summary" class="text-[10px] font-bold"></span>
+          </div>
+          <div class="flex gap-1.5 shrink-0">
+            <button onclick="openModal('crush')" class="text-[11px] bg-rose-50 text-[#C0392B] border border-rose-200 px-2.5 py-1 rounded-lg font-bold hover:bg-rose-100">+ New batch</button>
+            <button onclick="exportBatchRegister()" class="text-[11px] bg-gray-50 text-gray-700 border border-gray-200 px-2.5 py-1 rounded-lg font-bold hover:bg-gray-100"><i class="fa-solid fa-file-excel"></i></button>
+          </div>
+        </div>
+        <div id="batch-list" class="space-y-1.5"></div>
+        <button id="batch-more" onclick="toggleBatchAll()" class="hidden w-full text-[11px] font-bold text-[#C0392B] py-1"></button>
+      </div>
+
       <!-- Production summary. The money figures live in the Private tab. -->
       <div class="grid grid-cols-2 gap-3">
         <div class="bg-white p-3.5 rounded-2xl border border-rose-100 shadow-xl">
@@ -1224,7 +1240,7 @@
   <script>
     /* Shown beside the title so you can see at a glance which build a
        phone is running. Must be bumped together with CACHE in sw.js. */
-    const APP_VERSION = 'v49';
+    const APP_VERSION = 'v50';
 
     /* ══════════════ THE OUTBOX ════════════════════════════════════════
        Why entries went missing, and what stops it now.
@@ -2823,6 +2839,7 @@ const CATALOG_RATES = {
       document.getElementById('stat-cake').innerHTML = totalCake.toLocaleString() + ' <span class="text-[10px] font-normal text-gray-500">Kg</span>';
 
       renderLabPanel();
+      renderBatchPanel();
       renderLabelPanel();
 
       const svNote = document.getElementById('stock-value-note');
@@ -3449,7 +3466,7 @@ const CATALOG_RATES = {
           } else if (l.type === 'crush') {
             const sId = normalizeSeedId(l.seedId || l.seed_id || l.seed || l.variety || l.details || '');
             const { qty, oilLtr, cakeKg } = getCrushNumbers(l, sId);
-            itemsHtml = `<span class="text-amber-800 font-bold">${oilLtr} Ltr Oil • ${cakeKg} Kg Cake (Crushed ${qty} Kg)</span>`;
+            itemsHtml = `<span class="text-amber-800 font-bold">${oilLtr} Ltr Oil • ${cakeKg} Kg Cake (Crushed ${qty} Kg)</span>` + (l.batchNo ? `<span class="text-[10px] block font-mono font-bold text-[#C0392B]">B.No. ${escH(l.batchNo)}</span>` : '');
           } else if (l.type === 'oil_arrival') {
             itemsHtml = `<span class="text-orange-800 font-bold">${l.oilLtr || l.quantity} Ltr Inward</span>`;
           } else if (l.type === 'packaging') {
@@ -3768,6 +3785,7 @@ const CATALOG_RATES = {
                 <p class="text-[9px] font-extrabold text-gray-400 uppercase">Order Details:</p>
                 <p class="text-[10px] sm:text-[11px] font-bold text-gray-800 mt-0.5">Tier: <span class="uppercase text-[#C0392B]">${order.tier || 'Retail'}</span></p>
                 <p class="text-[10px] sm:text-[11px] font-bold text-gray-800">Delivery: <span class="${order.delivered ? 'text-emerald-700' : 'text-amber-700'}">${order.delivered ? 'Delivered' : 'Pending'}</span></p>
+                ${order.batchNos ? `<p class="text-[10px] sm:text-[11px] font-bold text-gray-800">Batch No.: <span class="font-mono">${escH(order.batchNos)}</span></p>` : ''}
               </div>
             </div>
 
@@ -4387,6 +4405,7 @@ const CATALOG_RATES = {
       doc.text(`${order.city || 'Local Area'}${order.phone ? ' | Mobile: ' + order.phone : ''}`, 18, 62);
       doc.text(`Pricing Tier: ${(order.tier || 'Retail').toUpperCase()}`, 120, 57);
       doc.text(`Status: ${order.delivered ? 'Delivered' : 'Pending Delivery'}`, 120, 62);
+      if (order.batchNos) doc.text(`Batch No.: ${String(order.batchNos).slice(0, 40)}`, 120, 66);
 
       // Items Table
       const tableEndY = drawInvoiceItemsTable(doc, items, 72);
@@ -7592,6 +7611,317 @@ function getAllCustomerList() {
     /* The compliance panel. One tile per variety, ordered so that whatever
        needs doing is at the front — an overdue test at the bottom of a grid
        is an overdue test nobody sees. */
+    /* ── Batch numbers ────────────────────────────────────────────────
+       One batch = one oil, pressed from one seed lot, collected in one
+       tank, then bottled from that tank. Number: OIL CODE-YYMMDD-RUN,
+       e.g. GN-261223-1 (groundnut, pressed 23 Dec 2026, first groundnut
+       run that day). Given when the crushing batch is saved and never
+       changed afterwards, so a bottle in a customer's hand always traces
+       back to its seed lot, its tank and every order it went out on.
+       Bottling is kept on the crushing record itself (bottlings[]), so
+       nothing here moves a stock figure: bottles still come off stock
+       when orders deduct them, exactly as before. */
+    const BATCH_CODES = { groundnut: 'GN', sunflower: 'SF', safflower: 'SA', coconut: 'CO',
+                          mustard: 'MU', sesame: 'SE', flaxseed: 'FL', almond: 'AL' };
+    const BEST_BEFORE_MONTHS = 9;
+    const BOTTLE_SIZES = [ { k: 'ml200', name: '200 ml', ltr: 0.2 }, { k: 'ml500', name: '500 ml', ltr: 0.5 },
+                           { k: 'l1', name: '1 Ltr', ltr: 1 }, { k: 'l5', name: '5 Ltr', ltr: 5 } ];
+    let batchShowAll = false;
+
+    function escH(v) {
+      return String(v === null || v === undefined ? '' : v)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+    function batchPrefix(seedId, date) {
+      const code = BATCH_CODES[seedId] || String(seedId || 'XX').slice(0, 2).toUpperCase();
+      const d = String(date || todayLocal()).replace(/-/g, '');
+      return code + '-' + d.slice(2, 8) + '-';
+    }
+    function nextBatchNo(seedId, date, exceptId) {
+      const pre = batchPrefix(seedId, date);
+      let max = 0;
+      logs.forEach(l => {
+        if (l.type === 'crush' && l.id !== exceptId && typeof l.batchNo === 'string' && l.batchNo.indexOf(pre) === 0) {
+          const n = parseInt(l.batchNo.slice(pre.length), 10);
+          if (n > max) max = n;
+        }
+      });
+      return pre + (max + 1);
+    }
+    /* Live preview in the crushing form as the oil or date changes. An
+       entry that already has its number keeps it. */
+    function crushBatchPreview() {
+      const el = document.getElementById('crush-batch');
+      if (!el || el.dataset.fixed === '1') return;
+      const s = document.getElementById('crush-id'), d = document.getElementById('crush-date');
+      el.value = nextBatchNo(s ? s.value : 'groundnut', d ? d.value : todayLocal(), editingLogId);
+    }
+    function dmy(iso) {
+      const p = String(iso || '').split('-');
+      return p.length === 3 ? p[2] + '/' + p[1] + '/' + p[0] : String(iso || '');
+    }
+    function bestBeforeIso(pkdIso) {
+      const p = String(pkdIso || todayLocal()).split('-').map(Number);
+      const d = new Date(p[0], p[1] - 1 + BEST_BEFORE_MONTHS, 1);
+      const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+      d.setDate(Math.min(p[2], last));
+      const p2 = n => String(n).padStart(2, '0');
+      return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate());
+    }
+    function crushLogs() {
+      return logs.filter(l => l.type === 'crush')
+        .sort((a, b) => (b.date || '').localeCompare(a.date || '') || String(b.batchNo || '').localeCompare(String(a.batchNo || '')));
+    }
+    function batchFacts(l) {
+      const sId = normalizeSeedId(l.seedId || l.seed_id || l.seed || l.variety || l.details || '');
+      const seed = SEED_TYPES.find(s => s.id === sId);
+      const { qty, oilLtr, cakeKg } = getCrushNumbers(l, sId);
+      const yieldPct = qty > 0 ? Math.round((oilLtr * 0.91 / qty) * 1000) / 10 : 0;
+      const bottlings = Array.isArray(l.bottlings) ? l.bottlings : [];
+      let packs = 0, ltrBottled = 0;
+      bottlings.forEach(b => BOTTLE_SIZES.forEach(s => { const n = Number((b.packs || {})[s.k] || 0); packs += n; ltrBottled += n * s.ltr; }));
+      return { sId, seedName: seed ? seed.name : (sId || 'Oil'), qty, oilLtr, cakeKg, yieldPct,
+               bottlings, packs, ltrBottled: Math.round(ltrBottled * 10) / 10 };
+    }
+    function ordersForBatch(no) {
+      if (!no) return [];
+      const want = String(no).toUpperCase();
+      return logs.filter(l => l.type === 'order' && l.batchNos &&
+        String(l.batchNos).toUpperCase().split(/[,\s]+/).indexOf(want) >= 0);
+    }
+    function recentBatchOptions() {
+      return crushLogs().filter(l => l.batchNo).slice(0, 60)
+        .map(l => `<option value="${escH(l.batchNo)}">${escH(batchFacts(l).seedName)} \u00b7 ${escH(dmy(l.date))}</option>`).join('');
+    }
+    function showModalHtml(html) {
+      editingLogId = null;
+      document.getElementById('modal-body').innerHTML = html;
+      document.getElementById('modal-container').classList.remove('hidden');
+    }
+    /* Writes bottling and batch fields onto an existing crushing record
+       without going through saveEntry, which would rewrite the record. */
+    async function patchCrush(id, fields) {
+      logs = logs.map(l => l.id === id ? { ...l, ...fields } : l);
+      localStorage.setItem('sji_logs_v35', JSON.stringify(logs));
+      renderAll();
+      try { await cloudWrite('logs', id, 'merge', { ...fields, updatedAt: serverStamp() }); }
+      catch (e) { console.warn('Batch update saved locally:', e); }
+    }
+
+    function renderBatchPanel() {
+      const box = document.getElementById('batch-list');
+      const sum = document.getElementById('batch-summary');
+      const more = document.getElementById('batch-more');
+      if (!box) return;
+      const all = crushLogs();
+      const notBottled = all.filter(l => l.batchNo && batchFacts(l).packs === 0).length;
+      if (sum) sum.innerHTML = all.length
+        ? `<span class="text-gray-500">${all.length} batches</span>` + (notBottled ? ` \u00b7 <span class="text-amber-700">${notBottled} not bottled yet</span>` : '')
+        : '';
+      if (!all.length) {
+        box.innerHTML = '<p class="text-[11px] text-gray-500 p-2">No batches yet. Every <b>Daily Crushing Log</b> you save now gets a batch number automatically.</p>';
+        if (more) more.classList.add('hidden');
+        return;
+      }
+      const shown = batchShowAll ? all : all.slice(0, 8);
+      box.innerHTML = shown.map(l => {
+        const f = batchFacts(l);
+        const chip = !l.batchNo
+          ? '<span class="text-[9px] font-bold px-1.5 py-0.5 rounded bg-gray-100 text-gray-600">Older entry</span>'
+          : f.packs > 0
+            ? `<span class="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">Bottled ${f.packs} \u00b7 ${f.ltrBottled} L</span>`
+            : '<span class="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">Not bottled</span>';
+        return `<div onclick="openBatch('${l.id}')" class="flex items-center justify-between gap-2 p-2 rounded-xl border border-gray-100 hover:bg-rose-50/50 cursor-pointer">
+            <div class="min-w-0">
+              <p class="text-xs font-black text-[#1A1A1A] font-mono">${l.batchNo ? escH(l.batchNo) : '\u2014'} <span class="font-sans font-bold text-[10px] text-gray-500">${escH(f.seedName)}</span></p>
+              <p class="text-[10px] text-gray-500">${escH(dmy(l.date))} \u00b7 ${f.qty} kg \u2192 ${f.oilLtr} L oil, ${f.cakeKg} kg cake${f.yieldPct ? ' \u00b7 yield ' + f.yieldPct + '%' : ''}</p>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">${chip}${l.retained ? '<i class="fa-solid fa-vial text-[10px] text-teal-700" title="Retention sample kept"></i>' : ''}<i class="fa-solid fa-chevron-right text-[10px] text-gray-300"></i></div>
+          </div>`;
+      }).join('');
+      if (more) {
+        more.classList.toggle('hidden', all.length <= 8);
+        more.innerText = batchShowAll ? 'Show fewer' : 'Show all ' + all.length + ' batches';
+      }
+    }
+    function toggleBatchAll() { batchShowAll = !batchShowAll; renderBatchPanel(); }
+
+    function openBatch(id) {
+      const l = logs.find(x => x.id === id);
+      if (!l) return;
+      const f = batchFacts(l);
+      const orders = ordersForBatch(l.batchNo);
+      const row = (k, v) => v ? `<div class="flex justify-between gap-3 py-1 border-b border-gray-50"><span class="text-gray-500">${k}</span><span class="font-bold text-right">${v}</span></div>` : '';
+      const bottlingHtml = f.bottlings.length ? f.bottlings.map(b =>
+          `<div class="py-1 border-b border-gray-50"><span class="font-bold">${escH(dmy(b.date))}</span> \u2014 ` +
+          BOTTLE_SIZES.filter(s => Number((b.packs || {})[s.k] || 0) > 0).map(s => s.name + ' \u00d7 ' + b.packs[s.k]).join(', ') +
+          (b.by ? ` <span class="text-gray-500">(${escH(b.by)})</span>` : '') + '</div>').join('')
+        : '<p class="text-gray-500">Not bottled yet.</p>';
+      const ordersHtml = orders.length ? orders.map(o =>
+          `<div class="py-1 border-b border-gray-50 flex justify-between gap-2"><span>${escH(o.customer || 'Buyer')}${o.phone ? ' \u00b7 ' + escH(o.phone) : ''}</span><span class="text-gray-500">${escH(dmy(o.date))}</span></div>`).join('')
+        : '<p class="text-gray-500">No order has this batch number on it yet. Add it in the order form\u2019s <b>Batch No.</b> box when you bill.</p>';
+      const over = f.oilLtr > 0 && f.ltrBottled > f.oilLtr * 1.02;
+      showModalHtml(`
+        <div class="p-4 space-y-3 text-xs">
+          <div class="flex justify-between items-start border-b pb-2">
+            <div>
+              <h3 class="font-black text-sm font-mono text-[#1A1A1A]">${l.batchNo ? escH(l.batchNo) : 'No batch number'}</h3>
+              <p class="text-[10px] text-gray-500">${escH(f.seedName)} \u00b7 pressed ${escH(dmy(l.date))}</p>
+            </div>
+            <button type="button" onclick="closeModal()" class="text-gray-400 hover:text-gray-600"><i class="fa-solid fa-xmark"></i></button>
+          </div>
+          ${!l.batchNo ? `<div class="p-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-900">This crushing entry was saved before batch numbers existed.
+              <button type="button" onclick="giveBatchNo('${l.id}')" class="ml-1 underline font-bold">Give it a batch number</button></div>` : ''}
+          <div>
+            ${row('Seed crushed', f.qty + ' kg')}
+            ${row('Oil obtained', f.oilLtr + ' L')}
+            ${row('Cake obtained', f.cakeKg + ' kg')}
+            ${row('Oil yield (by weight)', f.yieldPct ? f.yieldPct + '%' : '')}
+            ${row('Seed lot', escH(l.seedLot || ''))}
+            ${row('Tank', escH(l.tank || ''))}
+            ${row('Pressed by', escH(l.pressedBy || ''))}
+            ${row('Retention sample', l.retained ? 'Kept \u2713' : '<span class="text-amber-700">Not recorded</span>')}
+          </div>
+          <div>
+            <p class="text-[10px] font-extrabold text-[#C0392B] uppercase tracking-wider mb-1">Bottling</p>
+            ${bottlingHtml}
+            ${f.packs ? `<p class="text-[10px] mt-1 ${over ? 'text-red-700 font-bold' : 'text-gray-500'}">${f.ltrBottled} L bottled of ${f.oilLtr} L pressed${over ? ' \u2014 more than this batch made. Check the counts or the batch number.' : ''}</p>` : ''}
+          </div>
+          <div>
+            <p class="text-[10px] font-extrabold text-[#C0392B] uppercase tracking-wider mb-1">Went out on these orders</p>
+            ${ordersHtml}
+          </div>
+          <div class="grid grid-cols-3 gap-2 pt-1">
+            <button type="button" onclick="openBottling('${l.id}')" ${l.batchNo ? '' : 'disabled'} class="py-2 rounded-xl bg-[#C0392B] text-white font-bold disabled:opacity-40"><i class="fa-solid fa-bottle-water mr-1"></i>Bottling</button>
+            <button type="button" onclick="openBatchLabel('${l.id}')" ${l.batchNo ? '' : 'disabled'} class="py-2 rounded-xl bg-teal-600 text-white font-bold disabled:opacity-40"><i class="fa-solid fa-stamp mr-1"></i>Label stamp</button>
+            <button type="button" onclick="openModal('crush','${l.id}')" class="py-2 rounded-xl bg-gray-100 font-bold"><i class="fa-solid fa-pen mr-1"></i>Edit</button>
+          </div>
+        </div>`);
+    }
+
+    async function giveBatchNo(id) {
+      const l = logs.find(x => x.id === id);
+      if (!l || l.batchNo) return;
+      const sId = normalizeSeedId(l.seedId || l.seed_id || l.seed || l.variety || l.details || '');
+      await patchCrush(id, { batchNo: nextBatchNo(sId, l.date, id) });
+      openBatch(id);
+    }
+
+    function openBottling(id) {
+      const l = logs.find(x => x.id === id);
+      if (!l) return;
+      const f = batchFacts(l);
+      showModalHtml(`
+        <form onsubmit="saveBottling(event,'${l.id}')" class="p-4 space-y-3">
+          <div class="flex justify-between items-center border-b pb-2">
+            <div>
+              <h3 class="font-black text-xs text-[#1A1A1A]">Bottling \u2014 <span class="font-mono">${escH(l.batchNo)}</span></h3>
+              <p class="text-[10px] text-gray-500">${escH(f.seedName)} \u00b7 ${f.oilLtr} L pressed${f.ltrBottled ? ' \u00b7 ' + f.ltrBottled + ' L already bottled' : ''}</p>
+            </div>
+            <button type="button" onclick="closeModal()" class="text-gray-400 hover:text-gray-600"><i class="fa-solid fa-xmark"></i></button>
+          </div>
+          <div><label class="text-[11px] font-bold text-gray-700 block mb-1">Bottling (packing) date</label>
+            <input id="btl-date" type="date" value="${todayLocal()}" required class="w-full p-2 text-xs rounded-xl border focus:outline-[#C0392B]" /></div>
+          <div class="grid grid-cols-4 gap-2">
+            ${BOTTLE_SIZES.map(s => `<div><label class="text-[10px] font-bold text-gray-700 block mb-1">${s.name}</label>
+              <input id="btl-${s.k}" type="number" min="0" step="1" placeholder="0" oninput="bottlingLitres()" class="w-full p-2 text-xs rounded-xl border focus:outline-[#C0392B]" /></div>`).join('')}
+          </div>
+          <p id="btl-ltr" class="text-[10px] text-gray-500">0 L in this bottling</p>
+          <div><label class="text-[11px] font-bold text-gray-700 block mb-1">Bottled by</label>
+            <input id="btl-by" type="text" placeholder="e.g. Laxman" class="w-full p-2 text-xs rounded-xl border focus:outline-[#C0392B]" /></div>
+          <label class="flex items-center gap-2 p-2 rounded-xl bg-teal-50 border border-teal-100 text-xs font-bold text-gray-700">
+            <input id="btl-retain" type="checkbox" ${l.retained ? '' : 'checked'} class="w-4 h-4" />
+            One 200 ml retention sample kept aside (keep 10 months)
+          </label>
+          <p class="text-[10px] text-gray-500 italic">This is the batch record only. Bottle stock still moves when orders are saved, as before.</p>
+          <div class="flex gap-2 pt-1">
+            <button type="button" onclick="openBatch('${l.id}')" class="flex-1 py-1.5 rounded-xl text-xs bg-gray-100 font-bold">Back</button>
+            <button type="submit" class="flex-1 py-1.5 rounded-xl text-xs bg-[#C0392B] text-white font-bold">Save bottling</button>
+          </div>
+        </form>`);
+    }
+    function bottlingLitres() {
+      let t = 0;
+      BOTTLE_SIZES.forEach(s => { t += Number((document.getElementById('btl-' + s.k) || {}).value || 0) * s.ltr; });
+      const el = document.getElementById('btl-ltr');
+      if (el) el.innerText = (Math.round(t * 10) / 10) + ' L in this bottling';
+    }
+    async function saveBottling(e, id) {
+      e.preventDefault();
+      const l = logs.find(x => x.id === id);
+      if (!l) return;
+      const packs = {};
+      let any = 0;
+      BOTTLE_SIZES.forEach(s => { const n = Math.max(0, Math.round(Number((document.getElementById('btl-' + s.k) || {}).value || 0))); if (n) { packs[s.k] = n; any += n; } });
+      if (!any) { alert('Enter how many bottles were filled.'); return; }
+      const entry = { date: document.getElementById('btl-date').value || todayLocal(), packs: packs,
+                      by: (document.getElementById('btl-by').value || '').trim() };
+      const fields = { bottlings: (Array.isArray(l.bottlings) ? l.bottlings : []).concat([entry]) };
+      if (document.getElementById('btl-retain').checked) fields.retained = true;
+      await patchCrush(id, fields);
+      openBatchLabel(id, entry.date);
+    }
+
+    /* What to set on the stamp. Pkd is the bottling date; best before is
+       Pkd + 9 months. */
+    function openBatchLabel(id, pkdIso) {
+      const l = logs.find(x => x.id === id);
+      if (!l) return;
+      const f = batchFacts(l);
+      const dates = Array.from(new Set(f.bottlings.map(b => b.date).filter(Boolean))).sort().reverse();
+      const pkd = pkdIso || dates[0] || todayLocal();
+      const bb = bestBeforeIso(pkd);
+      const opts = Array.from(new Set([pkd].concat(dates, [todayLocal()]))).sort().reverse()
+        .map(d => `<option value="${d}" ${d === pkd ? 'selected' : ''}>${dmy(d)}</option>`).join('');
+      const text = 'B.No.: ' + l.batchNo + '\nPkd: ' + dmy(pkd) + '\nBest Before: ' + dmy(bb);
+      showModalHtml(`
+        <div class="p-4 space-y-3 text-xs">
+          <div class="flex justify-between items-center border-b pb-2">
+            <div>
+              <h3 class="font-black text-xs text-[#1A1A1A]">Set the label stamp to</h3>
+              <p class="text-[10px] text-gray-500">${escH(f.seedName)} \u00b7 every bottle filled from this tank</p>
+            </div>
+            <button type="button" onclick="closeModal()" class="text-gray-400 hover:text-gray-600"><i class="fa-solid fa-xmark"></i></button>
+          </div>
+          <div><label class="text-[11px] font-bold text-gray-700 block mb-1">Packing date</label>
+            <select onchange="openBatchLabel('${l.id}', this.value)" class="w-full p-2 text-xs rounded-xl border">${opts}</select></div>
+          <div class="p-4 rounded-xl border-2 border-dashed border-gray-400 bg-white font-mono text-sm leading-relaxed text-[#1A1A1A]">
+            B.No.: <b>${escH(l.batchNo)}</b><br/>Pkd: <b>${dmy(pkd)}</b><br/>Best Before: <b>${dmy(bb)}</b>
+          </div>
+          <p class="text-[10px] text-gray-500">Best before = packing date + ${BEST_BEFORE_MONTHS} months. If your label already prints \u201cBest before ${BEST_BEFORE_MONTHS} months from packing\u201d, stamp only B.No. and Pkd. Use quick-dry, oil-resistant ink and stamp the labels before sticking them.</p>
+          <div class="grid grid-cols-2 gap-2">
+            <button type="button" onclick="copyBatchStamp(this)" data-text="${escH(text)}" class="py-2 rounded-xl bg-teal-600 text-white font-bold"><i class="fa-regular fa-copy mr-1"></i>Copy</button>
+            <button type="button" onclick="openBatch('${l.id}')" class="py-2 rounded-xl bg-gray-100 font-bold">Batch details</button>
+          </div>
+        </div>`);
+    }
+    function copyBatchStamp(btn) {
+      const t = btn.getAttribute('data-text') || '';
+      const done = () => { btn.innerHTML = '<i class="fa-solid fa-check mr-1"></i>Copied'; };
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(done, () => alert(t));
+      else alert(t);
+    }
+
+    function exportBatchRegister() {
+      if (typeof XLSX === 'undefined') { alert('The spreadsheet library has not loaded. Check your connection and try again.'); return; }
+      const rows = crushLogs().map(l => {
+        const f = batchFacts(l);
+        const r = { 'Batch No.': l.batchNo || '', 'Oil': f.seedName, 'Pressing date': dmy(l.date),
+          'Seed lot': l.seedLot || '', 'Seed crushed (kg)': f.qty, 'Oil (L)': f.oilLtr, 'Cake (kg)': f.cakeKg,
+          'Yield %': f.yieldPct || '', 'Tank': l.tank || '', 'Pressed by': l.pressedBy || '',
+          'Bottling dates': f.bottlings.map(b => dmy(b.date)).join(', ') };
+        BOTTLE_SIZES.forEach(s => { r[s.name + ' packs'] = f.bottlings.reduce((t, b) => t + Number((b.packs || {})[s.k] || 0), 0); });
+        r['Litres bottled'] = f.ltrBottled;
+        r['Retention sample'] = l.retained ? 'Yes' : '';
+        r['Orders'] = ordersForBatch(l.batchNo).map(o => (o.customer || 'Buyer') + ' ' + dmy(o.date)).join('; ');
+        return r;
+      });
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'Batch register');
+      XLSX.writeFile(wb, 'Nuova_batch_register_' + todayLocal() + '.xlsx');
+    }
+
     function renderLabPanel() {
       const grid = document.getElementById('lab-grid');
       const sum  = document.getElementById('lab-summary');
@@ -8034,6 +8364,16 @@ function getAllCustomerList() {
         const qVal = editLogObj?.quantity || '';
         const oVal = editLogObj?.oilLtr || '';
         const cVal = editLogObj?.cakeKg || '';
+        const bVal = editLogObj?.batchNo || '';
+        const lotVal = editLogObj?.seedLot || '';
+        const tankVal = editLogObj?.tank || '';
+        const byVal = editLogObj?.pressedBy || '';
+        /* Recent seed purchases, offered as the seed lot. */
+        const lotOptions = logs.filter(l => l.type === 'seed').slice(0, 30).map(l => {
+          const sd = SEED_TYPES.find(x => x.id === normalizeSeedId(l.seedId || ''));
+          return `<option value="${escH((l.supplier || 'Supplier') + ' \u00b7 ' + dmy(l.date))}">${escH((sd ? sd.name : '') + ' ' + (l.quantity || '') + ' kg')}</option>`;
+        }).join('');
+        setTimeout(crushBatchPreview, 0);
         const titleText = editLogObj ? 'Edit Crushing Batch' : 'Log Crushing Batch';
         const btnText = editLogObj ? 'Update Crushing' : 'Save Crushing';
 
@@ -8047,9 +8387,25 @@ function getAllCustomerList() {
               <button type="button" onclick="closeModal()" class="text-gray-400 hover:text-gray-600"><i class="fa-solid fa-xmark"></i></button>
             </div>
             <div class="space-y-2.5">
-              <div><label class="text-[11px] font-bold text-gray-700 block mb-1">Date</label><input id="crush-date" type="date" value="${dVal}" required class="w-full p-2 text-xs rounded-xl border focus:outline-[#C0392B]" /></div>
+              <div><label class="text-[11px] font-bold text-gray-700 block mb-1">Date</label><input id="crush-date" type="date" value="${dVal}" required onchange="crushBatchPreview()" class="w-full p-2 text-xs rounded-xl border focus:outline-[#C0392B]" /></div>
               <div><label class="text-[11px] font-bold text-gray-700 block mb-1">Seed Variety Crushed</label>
-                <select id="crush-id" onchange="autoCalcCrush()" class="w-full p-2 text-xs rounded-xl border focus:outline-[#C0392B]">${SEED_TYPES.map(s => `<option value="${s.id}" ${s.id === sVal ? 'selected' : ''}>${s.name}</option>`).join('')}</select>
+                <select id="crush-id" onchange="autoCalcCrush(); crushBatchPreview()" class="w-full p-2 text-xs rounded-xl border focus:outline-[#C0392B]">${SEED_TYPES.map(s => `<option value="${s.id}" ${s.id === sVal ? 'selected' : ''}>${s.name}</option>`).join('')}</select>
+              </div>
+              <div class="p-2.5 rounded-xl bg-gray-50 border border-gray-200">
+                <label class="text-[11px] font-black text-[#1A1A1A] block mb-1"><i class="fa-solid fa-barcode mr-1 text-[#C0392B]"></i>Batch No. <span class="font-normal text-gray-500">(automatic — write it on the tank tag)</span></label>
+                <input id="crush-batch" type="text" readonly value="${escH(bVal)}" data-fixed="${bVal ? '1' : ''}" class="w-full p-2 text-sm font-mono font-black rounded-xl border bg-white text-[#C0392B]" />
+                ${bVal ? '<p class="text-[9px] text-gray-500 mt-1">This batch keeps its number even if you correct the date or oil.</p>' : ''}
+              </div>
+              <div>
+                <label class="text-[11px] font-bold text-gray-700 block mb-1">Seed Lot (supplier · bill / date)</label>
+                <input id="crush-lot" type="text" list="crush-lot-list" value="${escH(lotVal)}" placeholder="e.g. Shah Traders · bill 452" class="w-full p-2 text-xs rounded-xl border focus:outline-[#C0392B]" />
+                <datalist id="crush-lot-list">${lotOptions}</datalist>
+              </div>
+              <div class="grid grid-cols-2 gap-2">
+                <div><label class="text-[11px] font-bold text-gray-700 block mb-1">Tank No.</label>
+                  <input id="crush-tank" type="text" value="${escH(tankVal)}" placeholder="e.g. T-2" class="w-full p-2 text-xs rounded-xl border focus:outline-[#C0392B]" /></div>
+                <div><label class="text-[11px] font-bold text-gray-700 block mb-1">Pressed by</label>
+                  <input id="crush-by" type="text" value="${escH(byVal)}" placeholder="e.g. Laxman" class="w-full p-2 text-xs rounded-xl border focus:outline-[#C0392B]" /></div>
               </div>
               <div>
                 <label class="text-[11px] font-bold text-gray-700 block mb-1">Quantity Crushed (Kg)</label>
@@ -8165,6 +8521,14 @@ function getAllCustomerList() {
                   </datalist>
                 </div>
                 <p id="ord-extra-note-line" class="col-span-2 text-[9px] text-gray-500 leading-tight"></p>
+              </div>
+
+              <!-- Batch number(s) of the oil going out, for tracing. -->
+              <div>
+                <label class="text-[11px] font-bold text-gray-700 block mb-1"><i class="fa-solid fa-barcode mr-1 text-[#C0392B]"></i>Batch No. <span class="font-normal text-gray-500">(from the bottle; several with commas)</span></label>
+                <input id="ord-batch" type="text" list="ord-batch-list" value="${escH(editLogObj?.batchNos || '')}" placeholder="e.g. GN-261223-1"
+                       class="w-full p-2 text-xs font-mono rounded-xl border focus:outline-[#C0392B]" />
+                <datalist id="ord-batch-list">${recentBatchOptions()}</datalist>
               </div>
 
               <div class="flex items-center gap-2 p-2 bg-rose-50/70 rounded-xl border border-rose-100">
@@ -9066,6 +9430,14 @@ function getAllCustomerList() {
         cakeKg = Math.round(qty * (seed.yieldCake / 100));
       }
 
+      /* The number shown in the form, unless another batch took it while
+         the form was open; an entry that already had one keeps it. */
+      const prior = editingLogId ? logs.find(l => l.id === editingLogId) : null;
+      const shownNo = (document.getElementById('crush-batch') || {}).value || '';
+      const dateVal = document.getElementById('crush-date').value;
+      const taken = shownNo && logs.some(l => l.type === 'crush' && l.id !== editingLogId && l.batchNo === shownNo);
+      const batchNo = (prior && prior.batchNo) || (shownNo && !taken ? shownNo : nextBatchNo(seedId, dateVal, editingLogId));
+
       saveEntry({
         type: 'crush',
         seedId,
@@ -9073,7 +9445,11 @@ function getAllCustomerList() {
         unit: 'Kg',
         oilLtr,
         cakeKg,
-        details: `Crushed ${qty} Kg ${seed?.name || 'Seed'} (Yield: ${oilLtr} Ltr Oil, ${cakeKg} Kg Cake)`,
+        batchNo,
+        seedLot: (document.getElementById('crush-lot').value || '').trim(),
+        tank: (document.getElementById('crush-tank').value || '').trim(),
+        pressedBy: (document.getElementById('crush-by').value || '').trim(),
+        details: `Batch ${batchNo}: crushed ${qty} Kg ${seed?.name || 'Seed'} (Yield: ${oilLtr} Ltr Oil, ${cakeKg} Kg Cake)`,
         date: document.getElementById('crush-date').value
       });
     }
@@ -9206,6 +9582,7 @@ function getAllCustomerList() {
         extraCharges: extra > 0 ? extra : 0,
         extraNote: extra > 0 ? (extraNote || 'Other charges') : '',
         totalAmount: billTotal,
+        batchNos: ((document.getElementById('ord-batch') || {}).value || '').toUpperCase().split(/[,\s]+/).filter(Boolean).join(', '),
         ...(salesLink ? { salesOrderId: salesLink } : {}),
         date: document.getElementById('ord-date').value
       });

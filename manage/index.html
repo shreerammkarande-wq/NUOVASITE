@@ -1240,7 +1240,7 @@
   <script>
     /* Shown beside the title so you can see at a glance which build a
        phone is running. Must be bumped together with CACHE in sw.js. */
-    const APP_VERSION = 'v50';
+    const APP_VERSION = 'v52';
 
     /* ══════════════ THE OUTBOX ════════════════════════════════════════
        Why entries went missing, and what stops it now.
@@ -3572,7 +3572,7 @@ const CATALOG_RATES = {
               <td class="p-2.5 whitespace-nowrap text-gray-500 font-medium">${l.date || '-'}</td>
               <td class="p-2.5 whitespace-nowrap"><span class="px-1.5 py-0.5 rounded font-bold uppercase text-[9px] ${badgeClass}">${badgeLabel}</span>${appTag}${payTag}</td>
               <td class="p-2.5 max-w-[170px] truncate">
-                <span class="font-bold text-[#1A1A1A]">${l.customer || l.supplier || (l.type === 'lab_test' ? ((SEED_TYPES.find(x => x.id === l.seedId) || {}).name || 'Oil sample') : '-')}</span>
+                ${l.type === 'expense' ? expensePartyHtml(l) : `<span class="font-bold text-[#1A1A1A]">${l.customer || l.supplier || (l.type === 'lab_test' ? ((SEED_TYPES.find(x => x.id === l.seedId) || {}).name || 'Oil sample') : '-')}</span>`}
                 ${l.city ? `<span class="text-[10px] block text-gray-500 truncate font-medium"><i class="fa-solid fa-location-dot text-[9px] mr-1 text-[#C0392B]"></i>${l.city}</span>` : ''}
                 ${l.phone ? `<span class="text-[10px] block text-gray-400 truncate font-medium"><i class="fa-solid fa-phone text-[8px] mr-1"></i>${l.phone}</span>` : ''}
                 ${l.tier ? `<span class="text-[9px] block text-[#C0392B] uppercase font-bold tracking-wider">${l.tier}</span>` : ''}
@@ -5022,18 +5022,25 @@ const CATALOG_RATES = {
                            l.type === 'crush' ? "Crushing Batch" :
                            l.type === 'seed' ? "Seed Inward" :
                            l.type === 'oil_arrival' ? "Oil Inward" :
-                           l.type === 'packaging' ? "Bottles & Boxes Stock" : "Payment";
+                           l.type === 'packaging' ? "Bottles & Boxes Stock" :
+                           l.type === 'label' ? "Labels Stock" :
+                           l.type === 'expense' ? "Expense" : "Payment";
+
+          /* An expense keeps its payee and payment mode in its own fields. */
+          const isExp = l.type === 'expense';
+          const party = isExp ? (l.paidTo || '') : (l.customer || l.supplier || '');
+          const expText = isExp ? (l.details || [l.category, l.paidTo, l.note].filter(Boolean).join(' · ')) : '';
 
           rows.push({
             "Date": l.date || '',
             "Record Type": recLabel,
-            "Customer / Party": l.customer || l.supplier || '',
+            "Customer / Party": party,
             "Mobile Number": l.phone || '',
             "City / Area": l.city || '',
             "Pricing Tier": '',
-            "Product Variety": l.details || '',
+            "Product Variety": isExp ? expText : (l.details || ''),
             "Quantity": qty || l.quantity || l.oilLtr || '',
-            "Unit": l.unit || (l.type === 'oil_arrival' ? 'Ltr' : (l.type === 'packaging' ? 'Nos' : 'Kg')),
+            "Unit": isExp ? '' : (l.unit || (l.type === 'oil_arrival' ? 'Ltr' : ((l.type === 'packaging' || l.type === 'label') ? 'Nos' : 'Kg'))),
             "Rate (Rs)": l.rate || '',
             "Line Total (Rs)": l.amount || '',
             "Total Bill Amount (Rs)": l.amount || l.totalAmount || '',
@@ -5050,8 +5057,8 @@ const CATALOG_RATES = {
             "Payment Verified": '',
             "Verified By": '',
             "Verified On": '',
-            "Payment Method": l.mode || '',
-            "Supplier / Vendor": l.supplier || '',
+            "Payment Method": isExp ? (l.payMode || '') : (l.mode || ''),
+            "Supplier / Vendor": isExp ? party : (l.supplier || ''),
             "Seed Crushed (Kg)": l.type === 'crush' ? (qty || '') : '',
             "Oil Output (Ltr)": l.type === 'crush' ? (oilLtr || '') : (l.type === 'oil_arrival' ? (l.oilLtr || '') : ''),
             "Cake Output (Kg)": l.type === 'crush' ? (cakeKg || '') : ''
@@ -8558,7 +8565,7 @@ function getAllCustomerList() {
               <div class="space-y-2 pt-1">
                 <div class="flex justify-between items-center">
                   <span class="text-[11px] font-extrabold text-[#C0392B] uppercase tracking-wider">Product Varieties</span>
-                  <button type="button" onclick="addOrderRow()" class="text-[11px] bg-rose-50 text-[#C0392B] border border-rose-200 px-2 py-0.5 rounded-lg font-bold hover:bg-rose-100">+ Add Variety</button>
+                  <button type="button" onclick="addOrderVariety()" class="text-[11px] bg-rose-50 text-[#C0392B] border border-rose-200 px-2 py-0.5 rounded-lg font-bold hover:bg-rose-100">+ Add Variety</button>
                 </div>
                 <div id="order-rows-container" class="space-y-2"></div>
               </div>
@@ -9184,10 +9191,24 @@ function getAllCustomerList() {
       return info[currentOrderTier] || info.retail || 0;
     }
 
+    /* Varieties one order can hold. api/sji-validate.js has the same limit
+       (MAX_ITEMS), so change both together. */
+    const MAX_ORDER_VARIETIES = 10;
+
+    /* The limit sits on the button, not on addOrderRow: opening a saved
+       order must show every line it has, or saving it again would drop
+       the lines beyond the limit. */
+    function addOrderVariety() {
+      if (document.querySelectorAll('.order-row-item').length >= MAX_ORDER_VARIETIES) {
+        alert('One order can have up to ' + MAX_ORDER_VARIETIES + ' varieties. Please add the rest as a second order.');
+        return;
+      }
+      addOrderRow();
+    }
+
     function addOrderRow(preProd = '', preQty = '', preRate = '') {
       const container = document.getElementById('order-rows-container');
       const count = container.children.length;
-      if (count >= 6) return;   // six varieties to an order
 
       const keys = Object.keys(CATALOG_RATES);
       /* Same starting product as before 100 ml was added above it. */
@@ -9672,6 +9693,21 @@ function getAllCustomerList() {
         .replace(/"/g, '&quot;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;');
+    }
+
+    /* An expense has no customer or supplier, so its Party / Details cell
+       used to show only a dash. Who was paid goes on top and what it was for
+       underneath; with no payee, the note takes the top line. Text wraps to
+       three lines rather than being cut, since a phone has no hover. */
+    function expensePartyHtml(l) {
+      const lines = [l.paidTo, l.note || l.supplier]
+        .map(v => String(v || '').trim()).filter(Boolean);
+      const top = lines[0] || l.category || '-';
+      const sub = lines[1] && lines[1] !== top ? lines[1] : '';
+      const wrap = 'white-space:normal;overflow-wrap:anywhere;overflow:hidden;' +
+                   'display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3';
+      return `<span class="font-bold text-[#1A1A1A]" style="${wrap}" title="${escH(top)}">${escH(top)}</span>` +
+        (sub ? `<span class="text-[10px] text-gray-500 font-medium" style="${wrap}" title="${escH(sub)}">${escH(sub)}</span>` : '');
     }
 
     function findCustomerByName(name) {

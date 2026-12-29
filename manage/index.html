@@ -1240,7 +1240,7 @@
   <script>
     /* Shown beside the title so you can see at a glance which build a
        phone is running. Must be bumped together with CACHE in sw.js. */
-    const APP_VERSION = 'v50';
+    const APP_VERSION = 'v51';
 
     /* ══════════════ THE OUTBOX ════════════════════════════════════════
        Why entries went missing, and what stops it now.
@@ -3572,7 +3572,7 @@ const CATALOG_RATES = {
               <td class="p-2.5 whitespace-nowrap text-gray-500 font-medium">${l.date || '-'}</td>
               <td class="p-2.5 whitespace-nowrap"><span class="px-1.5 py-0.5 rounded font-bold uppercase text-[9px] ${badgeClass}">${badgeLabel}</span>${appTag}${payTag}</td>
               <td class="p-2.5 max-w-[170px] truncate">
-                <span class="font-bold text-[#1A1A1A]">${l.customer || l.supplier || (l.type === 'lab_test' ? ((SEED_TYPES.find(x => x.id === l.seedId) || {}).name || 'Oil sample') : '-')}</span>
+                ${l.type === 'expense' ? expensePartyHtml(l) : `<span class="font-bold text-[#1A1A1A]">${l.customer || l.supplier || (l.type === 'lab_test' ? ((SEED_TYPES.find(x => x.id === l.seedId) || {}).name || 'Oil sample') : '-')}</span>`}
                 ${l.city ? `<span class="text-[10px] block text-gray-500 truncate font-medium"><i class="fa-solid fa-location-dot text-[9px] mr-1 text-[#C0392B]"></i>${l.city}</span>` : ''}
                 ${l.phone ? `<span class="text-[10px] block text-gray-400 truncate font-medium"><i class="fa-solid fa-phone text-[8px] mr-1"></i>${l.phone}</span>` : ''}
                 ${l.tier ? `<span class="text-[9px] block text-[#C0392B] uppercase font-bold tracking-wider">${l.tier}</span>` : ''}
@@ -9672,6 +9672,21 @@ function getAllCustomerList() {
         .replace(/"/g, '&quot;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;');
+    }
+
+    /* An expense has no customer or supplier, so its Party / Details cell
+       used to show only a dash. Who was paid goes on top and what it was for
+       underneath; with no payee, the note takes the top line. Text wraps to
+       three lines rather than being cut, since a phone has no hover. */
+    function expensePartyHtml(l) {
+      const lines = [l.paidTo, l.note || l.supplier]
+        .map(v => String(v || '').trim()).filter(Boolean);
+      const top = lines[0] || l.category || '-';
+      const sub = lines[1] && lines[1] !== top ? lines[1] : '';
+      const wrap = 'white-space:normal;overflow-wrap:anywhere;overflow:hidden;' +
+                   'display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3';
+      return `<span class="font-bold text-[#1A1A1A]" style="${wrap}" title="${escH(top)}">${escH(top)}</span>` +
+        (sub ? `<span class="text-[10px] text-gray-500 font-medium" style="${wrap}" title="${escH(sub)}">${escH(sub)}</span>` : '');
     }
 
     function findCustomerByName(name) {

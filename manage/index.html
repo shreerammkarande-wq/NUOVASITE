@@ -1240,7 +1240,7 @@
   <script>
     /* Shown beside the title so you can see at a glance which build a
        phone is running. Must be bumped together with CACHE in sw.js. */
-    const APP_VERSION = 'v52';
+    const APP_VERSION = 'v53';
 
     /* ══════════════ THE OUTBOX ════════════════════════════════════════
        Why entries went missing, and what stops it now.
@@ -11181,17 +11181,24 @@ function getAllCustomerList() {
        The Firestore rules keep all three away from everyone except the
        owners and the one sales person each lead is assigned to.
 
-       SALES_AGENTS must match the list in /sales/index.html and
-       salesAgentEmails() in the Firestore rules. */
-    const SALES_AGENTS = {
-      'pardhishraddha1@gmail.com': 'Shraddha'
-    };
-    const SALES_DAILY_TARGET = 50, SALES_MONTH_ORDER_TARGET = 50;
+       The sales team itself lives in salesTeam/{gmail}: name, company
+       calling number, daily call target and active. Owners add, edit or
+       pause people in Sales → Team; the Firestore rules read the same
+       documents, so a paused person loses access at once and nobody's
+       email is written into the code any more. */
+    let SALES_AGENTS = {};            // email → name, everyone ever on the team
+    let salesTeam = [];               // full team documents
+    const SALES_DEFAULT_TARGET = 50, SALES_MONTH_ORDER_TARGET = 50;
+    /* The first telecaller, from before the team list existed. Written into
+       salesTeam once, the first time an owner opens the Sales tab. */
+    const SALES_SEED = [{ email: 'pardhishraddha1@gmail.com', name: 'Shraddha', phone: '8623962816' }];
     const SALES_RATE_FIRST = 0.05, SALES_RATE_REPEAT = 0.03;   // telesales agreement, clause 7.2
     const SALES_CLOSED = ['Not interested', 'Do not call'];
 
-    let salesLeads = [], salesCalls = [], salesOrders = [];
-    let salesSub = 'overview', salesParsed = [], salesOpenLead = null;
+    let salesLeads = [], salesCalls = [], salesOrders = [];          // what the screens show (one person or everyone)
+    let salesLeadsAll = [], salesCallsAll = [], salesOrdersAll = [];
+    let salesWho = 'all';                                              // 'all' or one telecaller's email
+    let salesSub = 'overview', salesParsed = [], salesOpenLead = null, salesEditMember = null;
     let salesStarted = false;
     window.__salesLink = null;
 
@@ -11209,16 +11216,52 @@ function getAllCustomerList() {
         if (salesSub === 'leads' && document.getElementById('sales-llist')) return salesRenderLeadList();
         renderSales();
       };
-      db.collection('salesLeads').onSnapshot(s => { salesLeads = []; s.forEach(d => salesLeads.push({ id: d.id, ...d.data() })); redraw(); }, e => console.warn('salesLeads', e.message));
-      db.collection('salesCalls').onSnapshot(s => { salesCalls = []; s.forEach(d => salesCalls.push({ id: d.id, ...d.data() })); redraw(); }, e => console.warn('salesCalls', e.message));
-      db.collection('salesOrders').onSnapshot(s => { salesOrders = []; s.forEach(d => salesOrders.push({ id: d.id, ...d.data() })); redraw(); }, e => console.warn('salesOrders', e.message));
+      db.collection('salesLeads').onSnapshot(s => { salesLeadsAll = []; s.forEach(d => salesLeadsAll.push({ id: d.id, ...d.data() })); salesApplyWho(); redraw(); }, e => console.warn('salesLeads', e.message));
+      db.collection('salesCalls').onSnapshot(s => { salesCallsAll = []; s.forEach(d => salesCallsAll.push({ id: d.id, ...d.data() })); salesApplyWho(); redraw(); }, e => console.warn('salesCalls', e.message));
+      db.collection('salesOrders').onSnapshot(s => { salesOrdersAll = []; s.forEach(d => salesOrdersAll.push({ id: d.id, ...d.data() })); salesApplyWho(); redraw(); }, e => console.warn('salesOrders', e.message));
+      let seeded = false;
+      db.collection('salesTeam').onSnapshot(s => {
+        salesTeam = []; s.forEach(d => salesTeam.push({ id: d.id, ...d.data() }));
+        if (!salesTeam.length && !seeded) {
+          seeded = true;
+          const by = (sjiUser && sjiUser.email) || '';
+          SALES_SEED.forEach(m => db.collection('salesTeam').doc(m.email).set({ email: m.email, name: m.name, phone: m.phone, dailyTarget: SALES_DEFAULT_TARGET, active: true, addedAt: Date.now(), addedBy: by })
+            .catch(e => console.warn('salesTeam seed', e.code || e.message)));
+        }
+        salesTeam.sort((a, b) => (b.active ? 1 : 0) - (a.active ? 1 : 0) || String(a.name).localeCompare(String(b.name)));
+        SALES_AGENTS = {}; salesTeam.forEach(m => SALES_AGENTS[m.id] = m.name);
+        redraw();
+      }, e => {
+        /* The Firestore rules have not been updated for the team list yet:
+           carry on with the first telecaller so nothing stops. */
+        console.warn('salesTeam', e.message);
+        window.__salesTeamNoRules = true;
+        salesTeam = SALES_SEED.map(m => ({ id: m.email, email: m.email, name: m.name, phone: m.phone, dailyTarget: SALES_DEFAULT_TARGET, active: true }));
+        SALES_AGENTS = {}; salesTeam.forEach(m => SALES_AGENTS[m.id] = m.name);
+        redraw();
+      });
+    }
+    function salesApplyWho() {
+      const w = salesWho;
+      salesLeads = w === 'all' ? salesLeadsAll : salesLeadsAll.filter(l => l.assignedTo === w);
+      salesCalls = w === 'all' ? salesCallsAll : salesCallsAll.filter(c => c.by === w);
+      salesOrders = w === 'all' ? salesOrdersAll : salesOrdersAll.filter(o => o.by === w);
+    }
+    function salesSetWho(v) { salesWho = v; salesApplyWho(); renderSales(); }
+    const salesActive = () => salesTeam.filter(m => m.active);
+    const salesMember = e => salesTeam.find(m => m.id === e);
+    /* Daily call target: one person's own, or the team's together. */
+    function salesTarget(who) {
+      who = who || salesWho;
+      if (who !== 'all') { const m = salesMember(who); return (m && Number(m.dailyTarget)) || SALES_DEFAULT_TARGET; }
+      const a = salesActive(); return a.length ? a.reduce((s, m) => s + (Number(m.dailyTarget) || SALES_DEFAULT_TARGET), 0) : SALES_DEFAULT_TARGET;
     }
 
     const sEsc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     const sRs = n => '₹' + Math.round(Number(n) || 0).toLocaleString('en-IN');
     const sPh = p => { const s = String(p || '').replace(/\D/g, ''); return s.length > 10 ? s.slice(-10) : s; };
     const sNice = s => { if (!s) return ''; const [y, m, d] = s.split('-'); return d + '/' + m + '/' + y.slice(2); };
-    const sAgent = e => SALES_AGENTS[e] || e || '';
+    const sAgent = e => SALES_AGENTS[e] || ({ 'shreerammkarande@gmail.com': 'Shreeram', 'smitakarande1@gmail.com': 'Smita' })[e] || e || '';
     function sAddDays(n) { const d = new Date(); d.setDate(d.getDate() + n); const p = x => String(x).padStart(2, '0'); return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()); }
     function sCommission(o) {
       if (o.status !== 'entered' || !o.paid) return 0;
@@ -11235,15 +11278,16 @@ function getAllCustomerList() {
       const el = document.getElementById('sales-dash-strip'); if (!el) return;
       if (!sjiIsOwner()) { el.classList.add('hidden'); return; }
       const t = todayLocal();
-      const calls = salesCalls.filter(c => c.date === t).length;
-      const orders = salesOrders.filter(o => o.date === t && o.status !== 'cancelled').length;
-      const waiting = salesOrders.filter(o => o.status === 'pending').length;
+      const calls = salesCallsAll.filter(c => c.date === t).length;
+      const orders = salesOrdersAll.filter(o => o.date === t && o.status !== 'cancelled').length;
+      const waiting = salesOrdersAll.filter(o => o.status === 'pending').length;
+      const TGT = salesTarget('all'), nAct = salesActive().length;
       el.classList.remove('hidden');
       el.innerHTML = `<button onclick="salesSub='${waiting ? 'orders' : 'overview'}'; switchTab('sales')" class="w-full flex items-center gap-3 bg-white p-3 rounded-2xl border border-rose-100 shadow-xl text-left active:scale-98">
           <div class="w-9 h-9 rounded-xl bg-rose-50 text-[#C0392B] flex items-center justify-center shrink-0"><i class="fa-solid fa-headset"></i></div>
           <div class="flex-1 min-w-0">
             <div class="text-[11px] font-extrabold text-[#C0392B] uppercase tracking-wider">Telesales today</div>
-            <div class="text-xs text-gray-700"><b class="${calls >= SALES_DAILY_TARGET ? 'text-emerald-700' : ''}">${calls}</b>/${SALES_DAILY_TARGET} calls · <b>${orders}</b> order${orders === 1 ? '' : 's'}${waiting ? ' · <b class="text-amber-700">' + waiting + ' waiting for Records</b>' : ''}</div>
+            <div class="text-xs text-gray-700"><b class="${calls >= TGT ? 'text-emerald-700' : ''}">${calls}</b>/${TGT} calls${nAct > 1 ? ' (' + nAct + ' callers)' : ''} · <b>${orders}</b> order${orders === 1 ? '' : 's'}${waiting ? ' · <b class="text-amber-700">' + waiting + ' waiting for Records</b>' : ''}</div>
           </div>
           <i class="fa-solid fa-chevron-right text-gray-300 text-xs"></i></button>`;
     }
@@ -11252,11 +11296,17 @@ function getAllCustomerList() {
       if (!sjiIsOwner()) return;
       salesStartListeners();
       const pending = salesOrders.filter(o => o.status === 'pending').length;
-      const tabs = [['overview', 'Overview'], ['assign', 'Assign leads'], ['orders', 'Orders' + (pending ? ' (' + pending + ')' : '')], ['leads', 'All leads'], ['commission', 'Commission']];
-      document.getElementById('sales-subnav').innerHTML = tabs.map(([k, l]) =>
+      const tabs = [['overview', 'Overview'], ['team', 'Team'], ['assign', 'Assign leads'], ['orders', 'Orders' + (pending ? ' (' + pending + ')' : '')], ['leads', 'All leads'], ['commission', 'Commission']];
+      if (salesWho !== 'all' && !salesMember(salesWho)) { salesWho = 'all'; salesApplyWho(); }
+      const whoOpts = [['all', 'Whole team']].concat(salesTeam.map(m => [m.id, m.name + (m.active ? '' : ' (paused)')]))
+        .map(([v, l]) => `<option value="${sEsc(v)}" ${salesWho === v ? 'selected' : ''}>${sEsc(l)}</option>`).join('');
+      document.getElementById('sales-subnav').innerHTML =
+        `<select onchange="salesSetWho(this.value)" class="shrink-0 px-2 py-1.5 rounded-full text-xs font-bold border ${salesWho === 'all' ? 'bg-white border-rose-100' : 'bg-amber-50 border-amber-300 text-amber-800'}">${whoOpts}</select>` +
+        tabs.map(([k, l]) =>
         `<button onclick="salesGo('${k}')" class="shrink-0 px-3 py-1.5 rounded-full text-xs font-bold ${salesSub === k ? 'bg-[#C0392B] text-white' : 'bg-white text-gray-700 border border-rose-100'}">${l}</button>`).join('');
       const body = document.getElementById('sales-body');
       if (salesSub === 'overview') body.innerHTML = salesOverviewHtml();
+      if (salesSub === 'team') body.innerHTML = salesTeamHtml();
       if (salesSub === 'assign') body.innerHTML = salesAssignHtml();
       if (salesSub === 'orders') body.innerHTML = salesOrdersHtml();
       if (salesSub === 'leads') body.innerHTML = salesLeadsHtml();
@@ -11274,7 +11324,7 @@ function getAllCustomerList() {
       const inter = dc.filter(c => c.result === 'Interested').length;
       const samp = dc.filter(c => c.result === 'Sample wanted').length;
       const dor = salesOrders.filter(o => o.date === day && o.status !== 'cancelled');
-      const tone = dc.length >= SALES_DAILY_TARGET ? 'text-emerald-700' : 'text-[#C0392B]';
+      const TGT = salesTarget(), tone = dc.length >= TGT ? 'text-emerald-700' : 'text-[#C0392B]';
       const t = todayLocal();
       const overdue = salesLeads.filter(l => l.callCount > 0 && l.nextCallDate && l.nextCallDate < t && !SALES_CLOSED.includes(l.lastResult) && l.lastCallStatus !== 'Wrong number').length;
       const notCalled = salesLeads.filter(l => !(l.callCount > 0) && (l.assignedDate || '') <= t).length;
@@ -11285,7 +11335,7 @@ function getAllCustomerList() {
       salesCalls.forEach(c => { const d = days[c.date] = days[c.date] || { c: 0, t: 0, i: 0, o: 0, v: 0 }; d.c++; if (c.callStatus === 'Talked') d.t++; if (['Interested', 'Sample wanted', 'Order placed'].includes(c.result)) d.i++; });
       salesOrders.filter(o => o.status !== 'cancelled').forEach(o => { const d = days[o.date] = days[o.date] || { c: 0, t: 0, i: 0, o: 0, v: 0 }; d.o++; d.v += Number(o.amount) || 0; });
       const keys = Object.keys(days).sort().reverse().slice(0, 14);
-      const rows = keys.map(k => `<tr class="border-t border-rose-50"><td class="py-1.5">${sNice(k)}</td><td class="text-right ${days[k].c >= SALES_DAILY_TARGET ? 'text-emerald-700' : 'text-[#C0392B]'} font-bold">${days[k].c}</td><td class="text-right">${days[k].t}</td><td class="text-right">${days[k].i}</td><td class="text-right">${days[k].o}</td><td class="text-right">${sRs(days[k].v)}</td></tr>`).join('');
+      const rows = keys.map(k => `<tr class="border-t border-rose-50"><td class="py-1.5">${sNice(k)}</td><td class="text-right ${days[k].c >= TGT ? 'text-emerald-700' : 'text-[#C0392B]'} font-bold">${days[k].c}</td><td class="text-right">${days[k].t}</td><td class="text-right">${days[k].i}</td><td class="text-right">${days[k].o}</td><td class="text-right">${sRs(days[k].v)}</td></tr>`).join('');
 
       // objections this month
       const m = t.slice(0, 7), obj = {};
@@ -11296,7 +11346,8 @@ function getAllCustomerList() {
       const pipe = [['Not called', salesLeads.filter(l => !(l.callCount > 0)).length], ['Interested', salesLeads.filter(l => l.lastResult === 'Interested').length], ['Sample wanted', salesLeads.filter(l => l.lastResult === 'Sample wanted').length], ['Ordered', salesLeads.filter(l => l.lastResult === 'Order placed').length], ['Call later', salesLeads.filter(l => l.lastResult === 'Call later').length], ['Closed', salesLeads.filter(l => SALES_CLOSED.includes(l.lastResult) || l.lastCallStatus === 'Wrong number').length]];
 
       return `
-        <div class="flex items-center gap-2"><input type="date" id="sales-ov-date" value="${day}" onchange="renderSales()" class="p-2 text-xs rounded-xl border"><span class="text-[11px] text-gray-500">Target ${SALES_DAILY_TARGET} calls a day</span></div>
+        <div class="flex items-center gap-2"><input type="date" id="sales-ov-date" value="${day}" onchange="renderSales()" class="p-2 text-xs rounded-xl border"><span class="text-[11px] text-gray-500">${salesWho === 'all' ? 'Whole team' : sEsc(sAgent(salesWho))} · target ${TGT} calls a day</span></div>
+        ${salesWho === 'all' && salesTeam.length > 1 ? sCard(`<h4 class="text-xs font-black mb-2">Each person on ${sNice(day)}</h4>${salesTeamDayTable(day)}`) : ''}
         <div class="grid grid-cols-3 sm:grid-cols-6 gap-2">
           ${sStat('Calls', dc.length, tone)}${sStat('Talked', talked)}${sStat('Interested', inter)}${sStat('Samples', samp)}${sStat('Orders', dor.length)}${sStat('Value', sRs(dor.reduce((s, o) => s + (Number(o.amount) || 0), 0)))}
         </div>
@@ -11313,7 +11364,10 @@ function getAllCustomerList() {
 
     /* ── Assign leads ── */
     function salesAssignHtml() {
-      const agents = Object.entries(SALES_AGENTS).map(([e, n]) => `<option value="${sEsc(e)}">${sEsc(n)}</option>`).join('');
+      const act = salesActive();
+      const agents = (act.length > 1 ? `<option value="__split">Share equally among all ${act.length}</option>` : '') +
+        act.map(m => `<option value="${sEsc(m.id)}" ${salesWho === m.id ? 'selected' : ''}>${sEsc(m.name)}</option>`).join('');
+      if (!act.length) return sCard(`<p class="text-xs">No active telecaller. Add one in <button onclick="salesGo('team')" class="underline font-bold text-[#C0392B]">Team</button> first.</p>`);
       return sCard(`
         <h4 class="text-xs font-black mb-1">Paste leads</h4>
         <p class="text-[11px] text-gray-500 mb-2">Copy rows from Excel or Google Sheets <b>including the header row</b> and paste here. Columns are found by their headings (Mobile / Phone, Company / Shop, Name, Area, Type, Notes…); any other column is kept in the call goal. Without a header row, use: <b>Name · Business · Phone · Area · Buyer type · Language · Source · Call goal</b>. Numbers already in the list are skipped.</p>
@@ -11368,7 +11422,7 @@ function getAllCustomerList() {
 
     function salesPreview() {
       const ta = document.getElementById('sales-paste'); if (!ta) return;
-      const known = new Set(salesLeads.map(l => sPh(l.phone)));
+      const known = new Set(salesLeadsAll.map(l => sPh(l.phone)));
       const seen = new Set();
       const lines = ta.value.split(/\r?\n/).map(x => x.replace(/\s+$/, '')).filter(x => x.trim());
       let map = null, headers = [];
@@ -11419,19 +11473,24 @@ function getAllCustomerList() {
       const agent = document.getElementById('sales-agent').value;
       const adate = document.getElementById('sales-adate').value || sAddDays(1);
       const by = (sjiUser && sjiUser.email) || '';
+      const act = salesActive().map(m => m.id);
+      const split = agent === '__split';
+      /* Shared out in turn, starting with whoever has the fewest leads for that day. */
+      const order = split ? act.slice().sort((a, b) => salesLeadsAll.filter(l => l.assignedTo === a && l.assignedDate === adate).length - salesLeadsAll.filter(l => l.assignedTo === b && l.assignedDate === adate).length) : [agent];
+      const counts = {};
       try {
         for (let i = 0; i < ok.length; i += 400) {
           const batch = db.batch();
-          ok.slice(i, i + 400).forEach(r => batch.set(db.collection('salesLeads').doc(), {
+          ok.slice(i, i + 400).forEach((r, j) => { const to = order[(i + j) % order.length]; counts[to] = (counts[to] || 0) + 1; batch.set(db.collection('salesLeads').doc(), {
             name: r.name.slice(0, 80), business: r.business.slice(0, 80), phone: r.phone, area: r.area.slice(0, 60),
             buyerType: r.buyerType.slice(0, 40), language: r.language.slice(0, 20), source: r.source.slice(0, 60), goal: r.goal.slice(0, 300),
-            assignedTo: agent, assignedDate: adate, createdBy: by, createdAt: Date.now(), callCount: 0
-          }));
+            assignedTo: to, assignedDate: adate, createdBy: by, createdAt: Date.now(), callCount: 0
+          }); });
           await batch.commit();
         }
         document.getElementById('sales-paste').value = '';
         salesParsed = [];
-        alert(ok.length + ' leads assigned to ' + sAgent(agent) + ' for ' + sNice(adate) + '.');
+        alert(ok.length + ' leads assigned for ' + sNice(adate) + ':\n' + Object.entries(counts).map(([e, n]) => sAgent(e) + ': ' + n).join('\n'));
         renderSales();
       } catch (e) { alert('Could not save the leads: ' + (e.code || e.message)); }
     }
@@ -11518,7 +11577,7 @@ function getAllCustomerList() {
         return `<div class="border-t border-rose-50 py-2 text-xs">
           <div class="flex justify-between gap-2 cursor-pointer" onclick="salesOpenLead = salesOpenLead === '${l.id}' ? null : '${l.id}'; salesRenderLeadList()">
             <div class="min-w-0"><b>${sEsc(l.name || l.business)}</b> <span class="text-gray-500">${sEsc(l.business && l.name ? l.business : '')}</span><br>
-              <span class="text-gray-500">${sEsc(sPh(l.phone))} · ${sEsc(l.area)} · ${sEsc(l.buyerType)}${l.createdBy === l.assignedTo ? ' · <span class="text-amber-700 font-bold">found by ' + sEsc(sAgent(l.assignedTo)) + '</span>' : ''}</span></div>
+              <span class="text-gray-500">${salesWho === 'all' && salesTeam.length > 1 ? '<b class="text-gray-700">' + sEsc(sAgent(l.assignedTo)) + '</b> · ' : ''}${sEsc(sPh(l.phone))} · ${sEsc(l.area)} · ${sEsc(l.buyerType)}${l.createdBy === l.assignedTo ? ' · <span class="text-amber-700 font-bold">found by ' + sEsc(sAgent(l.assignedTo)) + '</span>' : ''}</span></div>
             <div class="text-right shrink-0"><span class="font-bold">${sEsc(l.lastResult || (l.callCount > 0 ? l.lastCallStatus : 'Not called'))}</span><br><span class="text-gray-400">${l.callCount || 0} calls${l.nextCallDate ? ' · next ' + sNice(l.nextCallDate) : ''}</span></div>
           </div>
           ${open ? `<div class="mt-2">${l.goal ? '<div class="text-[11px] mb-1"><b>Goal:</b> ' + sEsc(l.goal) + '</div>' : ''}${hist}
@@ -11531,6 +11590,116 @@ function getAllCustomerList() {
     function salesDeleteLead(id) {
       if (!confirm('Delete this lead? Its call history stays in the call log.')) return;
       db.collection('salesLeads').doc(id).delete().catch(e => alert(e.code || e.message));
+    }
+
+    /* ── Team ── */
+    function salesPersonStats(e, day) {
+      const m = day.slice(0, 7), t = todayLocal();
+      const c = salesCallsAll.filter(x => x.by === e), cd = c.filter(x => x.date === day), cm = c.filter(x => (x.date || '').startsWith(m));
+      const o = salesOrdersAll.filter(x => x.by === e && x.status !== 'cancelled'), od = o.filter(x => x.date === day), om = o.filter(x => (x.date || '').startsWith(m));
+      const l = salesLeadsAll.filter(x => x.assignedTo === e);
+      const talkedM = cm.filter(x => x.callStatus === 'Talked').length;
+      return {
+        callsD: cd.length, talkedD: cd.filter(x => x.callStatus === 'Talked').length, ordersD: od.length, valueD: od.reduce((s, x) => s + (Number(x.amount) || 0), 0),
+        callsM: cm.length, talkedM, ordersM: om.length, valueM: om.reduce((s, x) => s + (Number(x.amount) || 0), 0),
+        conv: talkedM ? Math.round(om.length / talkedM * 100) : 0,
+        open: l.filter(x => !SALES_CLOSED.includes(x.lastResult) && x.lastCallStatus !== 'Wrong number' && x.lastResult !== 'Order placed').length,
+        notCalled: l.filter(x => !(x.callCount > 0) && (x.assignedDate || '') <= t).length,
+        overdue: l.filter(x => x.callCount > 0 && x.nextCallDate && x.nextCallDate < t && !SALES_CLOSED.includes(x.lastResult) && x.lastCallStatus !== 'Wrong number').length,
+        lastAt: c.reduce((mx, x) => Math.max(mx, x.at || 0), 0)
+      };
+    }
+    function salesTeamDayTable(day) {
+      const rows = salesTeam.filter(m => m.active || salesCallsAll.some(c => c.by === m.id && c.date === day)).map(m => {
+        const s = salesPersonStats(m.id, day), tg = Number(m.dailyTarget) || SALES_DEFAULT_TARGET;
+        return `<tr class="border-t border-rose-50 cursor-pointer" onclick="salesSetWho('${sEsc(m.id)}')"><td class="py-1.5 font-bold">${sEsc(m.name)}</td><td class="text-right font-bold ${s.callsD >= tg ? 'text-emerald-700' : 'text-[#C0392B]'}">${s.callsD}/${tg}</td><td class="text-right">${s.talkedD}</td><td class="text-right">${s.ordersD}</td><td class="text-right">${sRs(s.valueD)}</td></tr>`;
+      }).join('');
+      return `<table class="w-full text-xs"><tr class="text-[10px] text-gray-500 uppercase"><th class="text-left">Person</th><th class="text-right">Calls</th><th class="text-right">Talked</th><th class="text-right">Orders</th><th class="text-right">Value</th></tr>${rows || '<tr><td colspan="5" class="py-3 text-center text-gray-400">Nobody on the team yet.</td></tr>'}</table><p class="text-[10px] text-gray-400 mt-1">Tap a name to see only that person's work.</p>`;
+    }
+    function salesTeamHtml() {
+      const t = todayLocal(), ago = ms => { if (!ms) return 'never'; const h = (Date.now() - ms) / 36e5; return h < 1 ? Math.max(1, Math.round(h * 60)) + ' min ago' : h < 24 ? Math.round(h) + ' h ago' : Math.round(h / 24) + ' days ago'; };
+      const card = m => {
+        const s = salesPersonStats(m.id, t), tg = Number(m.dailyTarget) || SALES_DEFAULT_TARGET;
+        if (salesEditMember === m.id) return sCard(`
+          <h4 class="text-xs font-black mb-2">Edit ${sEsc(m.name)}</h4>
+          <div class="grid grid-cols-2 gap-2 text-[11px] font-bold text-gray-600">
+            <label>Name<input id="st-name" value="${sEsc(m.name)}" class="w-full p-2 text-xs rounded-xl border mt-1"></label>
+            <label>Company calling no.<input id="st-phone" value="${sEsc(m.phone || '')}" inputmode="tel" class="w-full p-2 text-xs rounded-xl border mt-1"></label>
+            <label>Daily call target<input id="st-target" type="number" min="1" max="500" value="${tg}" class="w-full p-2 text-xs rounded-xl border mt-1"></label>
+            <label>Gmail (sign-in)<input value="${sEsc(m.id)}" disabled class="w-full p-2 text-xs rounded-xl border mt-1 bg-gray-50"></label>
+          </div>
+          <div class="flex gap-2 mt-3"><button onclick="salesSaveMember('${sEsc(m.id)}')" class="flex-1 py-2 rounded-xl bg-[#C0392B] text-white text-xs font-bold">Save</button>
+            <button onclick="salesEditMember=null; renderSales()" class="px-4 py-2 rounded-xl bg-gray-100 text-xs font-bold">Cancel</button></div>`);
+        const others = salesActive().filter(x => x.id !== m.id);
+        return sCard(`
+          <div class="flex justify-between items-start gap-2">
+            <div class="min-w-0"><div class="text-sm font-black">${sEsc(m.name)} ${m.active ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px]">Active</span>' : '<span class="ml-1 px-1.5 py-0.5 rounded bg-gray-100 text-gray-500 text-[10px]">Paused, cannot sign in</span>'}</div>
+              <div class="text-[11px] text-gray-500 break-all">${sEsc(m.id)}${m.phone ? ' · calls from ' + sEsc(m.phone) : ''} · last call ${ago(s.lastAt)}</div></div>
+            <button onclick="salesSetWho('${sEsc(m.id)}'); salesGo('overview')" class="shrink-0 px-2 py-1 rounded-lg bg-gray-100 text-[10px] font-bold">Open</button>
+          </div>
+          <div class="grid grid-cols-4 gap-1.5 mt-2">
+            ${sStat('Today', s.callsD + '/' + tg, s.callsD >= tg ? 'text-emerald-700' : 'text-[#C0392B]')}${sStat('Orders today', s.ordersD)}${sStat('Calls (month)', s.callsM)}${sStat('Orders (month)', s.ordersM)}
+            ${sStat('Talked→order', s.conv + '%')}${sStat('Open leads', s.open)}${sStat('Not called', s.notCalled)}${sStat('Overdue', s.overdue, s.overdue ? 'text-[#C0392B]' : '')}
+          </div>
+          <div class="flex flex-wrap gap-1.5 mt-2">
+            <button onclick="salesEditMember='${sEsc(m.id)}'; renderSales()" class="px-2.5 py-1.5 rounded-lg bg-gray-100 text-[11px] font-bold">Edit</button>
+            <button onclick="salesToggleMember('${sEsc(m.id)}')" class="px-2.5 py-1.5 rounded-lg ${m.active ? 'bg-amber-50 text-amber-800' : 'bg-emerald-50 text-emerald-800'} text-[11px] font-bold">${m.active ? 'Pause access' : 'Give access again'}</button>
+            ${s.open && others.length ? `<select onchange="if(this.value) salesMoveLeads('${sEsc(m.id)}', this.value); this.value=''" class="px-2 py-1.5 rounded-lg border text-[11px] font-bold"><option value="">Move ${s.open} open leads to…</option>${others.map(x => `<option value="${sEsc(x.id)}">${sEsc(x.name)}</option>`).join('')}<option value="__split">Share among the others</option></select>` : ''}
+          </div>`);
+      };
+      if (window.__salesTeamNoRules) return sCard(`<p class="text-xs text-[#C0392B] font-bold">The team list needs the new Firestore rules.</p><p class="text-[11px] text-gray-600 mt-1">Publish the updated "NUOVA SALES" rules in the Firebase console, then reopen SJ Monitor. Until then Shraddha keeps working as before.</p>`);
+      return `
+        ${sCard(`<h4 class="text-xs font-black mb-1">Add a telecaller</h4>
+          <p class="text-[11px] text-gray-500 mb-2">They sign in to <b>nuovashop.com/sales/</b> with this Gmail and see only their own leads, calls and orders. Nothing else in SJ Monitor is open to them.</p>
+          <div class="grid grid-cols-2 gap-2 text-[11px] font-bold text-gray-600">
+            <label>Name<input id="st-new-name" placeholder="e.g. Pooja" class="w-full p-2 text-xs rounded-xl border mt-1"></label>
+            <label>Gmail<input id="st-new-email" type="email" placeholder="name@gmail.com" autocapitalize="off" class="w-full p-2 text-xs rounded-xl border mt-1"></label>
+            <label>Company calling no.<input id="st-new-phone" inputmode="tel" placeholder="10 digits" class="w-full p-2 text-xs rounded-xl border mt-1"></label>
+            <label>Daily call target<input id="st-new-target" type="number" min="1" max="500" value="${SALES_DEFAULT_TARGET}" class="w-full p-2 text-xs rounded-xl border mt-1"></label>
+          </div>
+          <button onclick="salesAddMember()" class="mt-3 w-full py-2.5 rounded-xl bg-[#C0392B] text-white text-sm font-bold">Add to team</button>`)}
+        ${salesTeam.map(card).join('') || sCard('<p class="text-xs text-gray-400 text-center py-3">Loading team…</p>')}`;
+    }
+    function salesAddMember() {
+      const name = document.getElementById('st-new-name').value.trim();
+      const email = document.getElementById('st-new-email').value.trim().toLowerCase();
+      const phone = sPh(document.getElementById('st-new-phone').value);
+      const target = Math.max(1, Math.min(500, Number(document.getElementById('st-new-target').value) || SALES_DEFAULT_TARGET));
+      if (!name) return alert('Enter the name.');
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return alert('Enter a valid Gmail address.');
+      if (phone && phone.length !== 10) return alert('The calling number should have 10 digits.');
+      if (salesMember(email)) return alert(email + ' is already on the team' + (salesMember(email).active ? '.' : ' (paused). Use "Give access again".'));
+      const owners = ['shreerammkarande@gmail.com', 'smitakarande1@gmail.com'];
+      if (owners.includes(email)) return alert('Owners already see everything; no need to add them.');
+      db.collection('salesTeam').doc(email).set({ email, name: name.slice(0, 40), phone, dailyTarget: target, active: true, addedAt: Date.now(), addedBy: (sjiUser && sjiUser.email) || '' })
+        .then(() => alert(name + ' is added. Send them the link nuovashop.com/sales/ and ask them to sign in with ' + email + '.'), e => alert('Could not add: ' + (e.code || e.message)));
+    }
+    function salesSaveMember(id) {
+      const name = document.getElementById('st-name').value.trim(), phone = sPh(document.getElementById('st-phone').value);
+      const target = Math.max(1, Math.min(500, Number(document.getElementById('st-target').value) || SALES_DEFAULT_TARGET));
+      if (!name) return alert('Enter the name.');
+      if (phone && phone.length !== 10) return alert('The calling number should have 10 digits.');
+      db.collection('salesTeam').doc(id).update({ name: name.slice(0, 40), phone, dailyTarget: target, updatedAt: Date.now() })
+        .then(() => { salesEditMember = null; renderSales(); }, e => alert(e.code || e.message));
+    }
+    function salesToggleMember(id) {
+      const m = salesMember(id); if (!m) return;
+      if (m.active && !confirm('Pause ' + m.name + '? They will be signed out of Nuova Sales and cannot see any lead. Their calls, orders and commission stay in the records.')) return;
+      db.collection('salesTeam').doc(id).update({ active: !m.active, updatedAt: Date.now() }).catch(e => alert(e.code || e.message));
+    }
+    async function salesMoveLeads(from, to) {
+      const list = salesLeadsAll.filter(l => l.assignedTo === from && !SALES_CLOSED.includes(l.lastResult) && l.lastCallStatus !== 'Wrong number' && l.lastResult !== 'Order placed');
+      const targets = to === '__split' ? salesActive().filter(m => m.id !== from).map(m => m.id) : [to];
+      if (!list.length || !targets.length) return;
+      if (!confirm('Move ' + list.length + ' open leads from ' + sAgent(from) + ' to ' + (to === '__split' ? 'the other ' + targets.length + ' telecallers' : sAgent(to)) + '? Their call history moves with each lead.')) return;
+      try {
+        for (let i = 0; i < list.length; i += 400) {
+          const b = db.batch();
+          list.slice(i, i + 400).forEach((l, j) => b.update(db.collection('salesLeads').doc(l.id), { assignedTo: targets[(i + j) % targets.length], movedFrom: from, movedAt: Date.now() }));
+          await b.commit();
+        }
+        alert(list.length + ' leads moved.');
+      } catch (e) { alert('Could not move the leads: ' + (e.code || e.message)); }
     }
 
     /* ── Commission ── */
@@ -11555,7 +11724,7 @@ function getAllCustomerList() {
       const [y, mm] = m.split('-');
       const label = new Date(Number(y), Number(mm) - 1, 1).toLocaleString('en-IN', { month: 'long', year: 'numeric' });
       const out = [];
-      Object.keys(SALES_AGENTS).forEach(e => {
+      Object.keys(SALES_AGENTS).filter(e => salesWho === 'all' || e === salesWho).forEach(e => {
         const mo = salesOrders.filter(o => o.by === e && (o.date || '').startsWith(m) && o.status === 'entered' && o.paid);
         if (!mo.length) return;
         out.push('Commission statement: ' + SALES_AGENTS[e] + ', ' + label);

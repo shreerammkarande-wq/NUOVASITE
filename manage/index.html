@@ -5022,18 +5022,25 @@ const CATALOG_RATES = {
                            l.type === 'crush' ? "Crushing Batch" :
                            l.type === 'seed' ? "Seed Inward" :
                            l.type === 'oil_arrival' ? "Oil Inward" :
-                           l.type === 'packaging' ? "Bottles & Boxes Stock" : "Payment";
+                           l.type === 'packaging' ? "Bottles & Boxes Stock" :
+                           l.type === 'label' ? "Labels Stock" :
+                           l.type === 'expense' ? "Expense" : "Payment";
+
+          /* An expense keeps its payee and payment mode in its own fields. */
+          const isExp = l.type === 'expense';
+          const party = isExp ? (l.paidTo || '') : (l.customer || l.supplier || '');
+          const expText = isExp ? (l.details || [l.category, l.paidTo, l.note].filter(Boolean).join(' · ')) : '';
 
           rows.push({
             "Date": l.date || '',
             "Record Type": recLabel,
-            "Customer / Party": l.customer || l.supplier || '',
+            "Customer / Party": party,
             "Mobile Number": l.phone || '',
             "City / Area": l.city || '',
             "Pricing Tier": '',
-            "Product Variety": l.details || '',
+            "Product Variety": isExp ? expText : (l.details || ''),
             "Quantity": qty || l.quantity || l.oilLtr || '',
-            "Unit": l.unit || (l.type === 'oil_arrival' ? 'Ltr' : (l.type === 'packaging' ? 'Nos' : 'Kg')),
+            "Unit": isExp ? '' : (l.unit || (l.type === 'oil_arrival' ? 'Ltr' : ((l.type === 'packaging' || l.type === 'label') ? 'Nos' : 'Kg'))),
             "Rate (Rs)": l.rate || '',
             "Line Total (Rs)": l.amount || '',
             "Total Bill Amount (Rs)": l.amount || l.totalAmount || '',
@@ -5050,8 +5057,8 @@ const CATALOG_RATES = {
             "Payment Verified": '',
             "Verified By": '',
             "Verified On": '',
-            "Payment Method": l.mode || '',
-            "Supplier / Vendor": l.supplier || '',
+            "Payment Method": isExp ? (l.payMode || '') : (l.mode || ''),
+            "Supplier / Vendor": isExp ? party : (l.supplier || ''),
             "Seed Crushed (Kg)": l.type === 'crush' ? (qty || '') : '',
             "Oil Output (Ltr)": l.type === 'crush' ? (oilLtr || '') : (l.type === 'oil_arrival' ? (l.oilLtr || '') : ''),
             "Cake Output (Kg)": l.type === 'crush' ? (cakeKg || '') : ''

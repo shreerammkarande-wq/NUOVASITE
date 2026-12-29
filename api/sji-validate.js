@@ -39,7 +39,7 @@ function agreedRate(customerName, product) {
 const PAYMENT_MODES   = ['Bank Transfer / UPI', 'Cash', 'Cheque'];
 const PACKAGING_MODES = ['INWARD', 'USAGE'];
 const TIERS           = ['retail', 'wholesale'];
-const MAX_ITEMS       = 6;   // the app's own order form caps at six varieties
+const MAX_ITEMS       = 10;  // same as MAX_ORDER_VARIETIES in manage/index.html
 
 /* A problem with one record, phrased so a person can act on it. */
 function Problem(msg) { return { ok: false, error: msg }; }

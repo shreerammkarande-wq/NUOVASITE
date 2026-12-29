@@ -1240,7 +1240,7 @@
   <script>
     /* Shown beside the title so you can see at a glance which build a
        phone is running. Must be bumped together with CACHE in sw.js. */
-    const APP_VERSION = 'v51';
+    const APP_VERSION = 'v52';
 
     /* ══════════════ THE OUTBOX ════════════════════════════════════════
        Why entries went missing, and what stops it now.
@@ -8565,7 +8565,7 @@ function getAllCustomerList() {
               <div class="space-y-2 pt-1">
                 <div class="flex justify-between items-center">
                   <span class="text-[11px] font-extrabold text-[#C0392B] uppercase tracking-wider">Product Varieties</span>
-                  <button type="button" onclick="addOrderRow()" class="text-[11px] bg-rose-50 text-[#C0392B] border border-rose-200 px-2 py-0.5 rounded-lg font-bold hover:bg-rose-100">+ Add Variety</button>
+                  <button type="button" onclick="addOrderVariety()" class="text-[11px] bg-rose-50 text-[#C0392B] border border-rose-200 px-2 py-0.5 rounded-lg font-bold hover:bg-rose-100">+ Add Variety</button>
                 </div>
                 <div id="order-rows-container" class="space-y-2"></div>
               </div>
@@ -9191,10 +9191,24 @@ function getAllCustomerList() {
       return info[currentOrderTier] || info.retail || 0;
     }
 
+    /* Varieties one order can hold. api/sji-validate.js has the same limit
+       (MAX_ITEMS), so change both together. */
+    const MAX_ORDER_VARIETIES = 10;
+
+    /* The limit sits on the button, not on addOrderRow: opening a saved
+       order must show every line it has, or saving it again would drop
+       the lines beyond the limit. */
+    function addOrderVariety() {
+      if (document.querySelectorAll('.order-row-item').length >= MAX_ORDER_VARIETIES) {
+        alert('One order can have up to ' + MAX_ORDER_VARIETIES + ' varieties. Please add the rest as a second order.');
+        return;
+      }
+      addOrderRow();
+    }
+
     function addOrderRow(preProd = '', preQty = '', preRate = '') {
       const container = document.getElementById('order-rows-container');
       const count = container.children.length;
-      if (count >= 6) return;   // six varieties to an order
 
       const keys = Object.keys(CATALOG_RATES);
       /* Same starting product as before 100 ml was added above it. */

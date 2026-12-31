@@ -1240,7 +1240,7 @@
   <script>
     /* Shown beside the title so you can see at a glance which build a
        phone is running. Must be bumped together with CACHE in sw.js. */
-    const APP_VERSION = 'v53';
+    const APP_VERSION = 'v54';
 
     /* ══════════════ THE OUTBOX ════════════════════════════════════════
        Why entries went missing, and what stops it now.
@@ -3107,6 +3107,7 @@ const CATALOG_RATES = {
                   ${c.city || 'Local Area'}
                 </p>
                 ${c.phone ? `<p class="text-[11px] text-gray-500 font-medium mt-0.5"><i class="fa-solid fa-phone text-gray-400 mr-1 text-[10px]"></i>${c.phone}</p>` : ''}
+                ${c.gstin ? `<p class="text-[10px] text-gray-600 font-mono mt-0.5">GSTIN ${escH(c.gstin)}</p>` : ''}
               </div>
               <div class="flex items-center gap-1.5 flex-none">
                 <span class="text-[10px] px-2 py-0.5 rounded-md font-bold ${due > 0 ? 'bg-rose-100 text-[#C0392B]' : 'bg-emerald-100 text-emerald-800'}">
@@ -3114,7 +3115,7 @@ const CATALOG_RATES = {
                 </span>
                 <button onclick="editCustomer('${jsAttr(c.name)}')"
                         class="w-7 h-7 rounded-lg bg-gray-100 hover:bg-rose-100 text-gray-600 hover:text-[#C0392B] flex items-center justify-center transition"
-                        title="Edit name, mobile number or city">
+                        title="Edit name, mobile number, city or GST number">
                   <i class="fa-solid fa-pen-to-square text-[11px]"></i>
                 </button>
               </div>
@@ -3780,6 +3781,7 @@ const CATALOG_RATES = {
                 <p class="text-xs sm:text-sm font-black text-gray-900 mt-0.5">${order.customer}</p>
                 ${order.city ? `<p class="text-[10px] sm:text-[11px] text-gray-700 font-medium"><i class="fa-solid fa-location-dot text-[9px] text-[#C0392B] mr-1"></i>${order.city}</p>` : ''}
                 ${order.phone ? `<p class="text-[10px] sm:text-[11px] text-gray-700 font-medium"><i class="fa-solid fa-phone text-[9px] text-gray-500 mr-1"></i>${order.phone}</p>` : ''}
+                ${order.gstin ? `<p class="text-[10px] sm:text-[11px] text-gray-900 font-bold">GSTIN: <span class="font-mono">${escH(order.gstin)}</span></p><p class="text-[9px] text-gray-500">State: ${escH((GST_STATES[String(order.gstin).slice(0, 2)] || '') + ' (' + String(order.gstin).slice(0, 2) + ')')}</p>` : ''}
               </div>
               <div class="text-right">
                 <p class="text-[9px] font-extrabold text-gray-400 uppercase">Order Details:</p>
@@ -4403,6 +4405,11 @@ const CATALOG_RATES = {
       doc.setFont("helvetica", "normal");
       doc.setTextColor(80, 80, 80);
       doc.text(`${order.city || 'Local Area'}${order.phone ? ' | Mobile: ' + order.phone : ''}`, 18, 62);
+      if (order.gstin) {
+        doc.setFont("helvetica", "bold"); doc.setTextColor(26, 26, 26);
+        doc.text(`GSTIN: ${order.gstin}   State: ${(GST_STATES[String(order.gstin).slice(0, 2)] || '')} (${String(order.gstin).slice(0, 2)})`, 18, 66);
+        doc.setFont("helvetica", "normal"); doc.setTextColor(80, 80, 80);
+      }
       doc.text(`Pricing Tier: ${(order.tier || 'Retail').toUpperCase()}`, 120, 57);
       doc.text(`Status: ${order.delivered ? 'Delivered' : 'Pending Delivery'}`, 120, 62);
       if (order.batchNos) doc.text(`Batch No.: ${String(order.batchNos).slice(0, 40)}`, 120, 66);
@@ -4669,7 +4676,7 @@ const CATALOG_RATES = {
           (capTax.roundOff ? `\n_Round Off: ${capTax.roundOff > 0 ? '+' : '−'}₹${inr2(Math.abs(capTax.roundOff))}_` : '')
         : '';
 
-      const caption = `🧾 *${capTax.mode === 'none' ? 'INVOICE' : 'TAX INVOICE'} #${invoiceNum}*\n*SHRI JAGDAMBA INDUSTRY*\n_100% Pure & Unrefined Cold Pressed Edible Oils_\n━━━━━━━━━━━━━━━━━━━━\n*Customer:* ${order.customer || 'Buyer'}\n*Date:* ${order.date || ''}\n\n${itemLines}${capExtra}${capGst}\n\n*TOTAL INVOICE VALUE: ₹${inrBill(totalAmt)}*\n━━━━━━━━━━━━━━━━━━━━\n💳 *Pay via UPI:* ${SJI_UPI_VPA}\n${upiUri}\n\n_Thank you for choosing Nuova Cold Pressed Oils!_\n📞 +91 9763728630 / 9540413330`;
+      const caption = `🧾 *${capTax.mode === 'none' ? 'INVOICE' : 'TAX INVOICE'} #${invoiceNum}*\n*SHRI JAGDAMBA INDUSTRY*\n_100% Pure & Unrefined Cold Pressed Edible Oils_\n━━━━━━━━━━━━━━━━━━━━\n*Customer:* ${order.customer || 'Buyer'}\n${order.gstin ? '*GSTIN:* ' + order.gstin + '\n' : ''}*Date:* ${order.date || ''}\n\n${itemLines}${capExtra}${capGst}\n\n*TOTAL INVOICE VALUE: ₹${inrBill(totalAmt)}*\n━━━━━━━━━━━━━━━━━━━━\n💳 *Pay via UPI:* ${SJI_UPI_VPA}\n${upiUri}\n\n_Thank you for choosing Nuova Cold Pressed Oils!_\n📞 +91 9763728630 / 9540413330`;
 
       return { order, invoiceNum, totalAmt, cleanPhone, caption };
     }
@@ -8491,6 +8498,11 @@ function getAllCustomerList() {
                     <label class="text-[11px] font-bold text-[#C0392B] block mb-1">Customer Mobile Number</label>
                     <input id="ord-new-phone" type="tel" placeholder="e.g. 9876543210" class="w-full p-2 text-xs rounded-xl border border-rose-300 focus:outline-[#C0392B]" />
                   </div>
+                  <div class="sm:col-span-2">
+                  <label class="text-[11px] font-bold text-[#C0392B] block mb-1">GST No. (GSTIN) <span class="font-normal text-gray-400">— only for a GST-registered buyer</span></label>
+                  <input id="ord-new-gstin" type="text" value="" maxlength="15" autocapitalize="characters" autocomplete="off" spellcheck="false" oninput="this.value=this.value.toUpperCase().replace(/[^0-9A-Z]/g,''); gstinHint(this)" placeholder="e.g. 27ABCDE1234F1Z5" class="w-full p-2 text-xs font-mono rounded-xl border border-rose-300 focus:outline-[#C0392B]" />
+                  <p class="gstin-hint text-[10px] mt-1 hidden"></p>
+                </div>
                 </div>
               </div>
 
@@ -8503,6 +8515,11 @@ function getAllCustomerList() {
                 <div>
                   <label class="text-[11px] font-bold text-gray-700 block mb-1">Mobile Number</label>
                   <input id="ord-phone-val" type="tel" value="${editLogObj?.phone || ''}" placeholder="e.g. 9876543210" class="w-full p-2 text-xs rounded-xl border border-gray-300 focus:outline-[#C0392B]" />
+                </div>
+                <div class="sm:col-span-2">
+                  <label class="text-[11px] font-bold text-gray-700 block mb-1">GST No. (GSTIN) <span class="font-normal text-gray-400">— only for a GST-registered buyer</span></label>
+                  <input id="ord-gstin-val" type="text" value="${jsAttr(editLogObj ? (editLogObj.gstin || '') : (customerDetailsFor(cVal).gstin || ''))}" maxlength="15" autocapitalize="characters" autocomplete="off" spellcheck="false" oninput="this.value=this.value.toUpperCase().replace(/[^0-9A-Z]/g,''); gstinHint(this)" placeholder="e.g. 27ABCDE1234F1Z5" class="w-full p-2 text-xs font-mono rounded-xl border border-gray-300 focus:outline-[#C0392B]" />
+                  <p class="gstin-hint text-[10px] mt-1 hidden"></p>
                 </div>
               </div>
 
@@ -8970,6 +8987,8 @@ function getAllCustomerList() {
             if (cityInput) cityInput.value = found.city || '';
             if (phoneInput) phoneInput.value = found.phone || '';
           }
+          const gEl = document.getElementById('ord-gstin-val');
+          if (gEl) { gEl.value = customerDetailsFor(sel.value).gstin || ''; gstinHint(gEl); }
         }
       }
     }
@@ -9487,15 +9506,23 @@ function getAllCustomerList() {
       let cust = document.getElementById('ord-cust-select').value;
       let city = '';
       let phone = '';
+      const isNewCust = (cust === '__NEW__' || !cust);
+      const gstin = (((document.getElementById(isNewCust ? 'ord-new-gstin' : 'ord-gstin-val') || {}).value) || '').toUpperCase().replace(/[^0-9A-Z]/g, '');
+      if (gstin) {
+        const g = gstinCheck(gstin);
+        if (!g.valid) return alert('GST number: ' + g.msg + '\nCorrect it, or clear the box to save without it.');
+        if (!g.checksum && !confirm('GST number ' + gstin + ': the last character does not match the rest, so one character is probably mistyped.\n\nSave it anyway?')) return;
+        if (g.state !== '27' && !confirm('This GSTIN is from ' + (g.stateName || 'another state') + ', not Maharashtra. A bill to another state needs IGST, but this app prints CGST + SGST.\n\nSave anyway? (Tell me if you sell outside Maharashtra and I will add IGST.)')) return;
+      }
 
-      if (cust === '__NEW__' || !cust) {
+      if (isNewCust) {
         cust = document.getElementById('ord-new-cust').value.trim();
         city = document.getElementById('ord-new-city').value.trim();
         phone = document.getElementById('ord-new-phone').value.trim();
         if (!cust) return;
 
         const newCustId = Date.now().toString();
-        const newCustObj = { id: newCustId, name: cust, city: city || 'Local Area', phone: phone || '' };
+        const newCustObj = { id: newCustId, name: cust, city: city || 'Local Area', phone: phone || '', gstin: gstin };
         customers.push(newCustObj);
         localStorage.setItem('sji_customers_v35', JSON.stringify(customers));
 
@@ -9505,6 +9532,7 @@ function getAllCustomerList() {
               name: cust,
               city: city || 'Local Area',
               phone: phone || '',
+              gstin: gstin,
               createdAt: serverStamp()
             });
           } catch(e) {
@@ -9520,6 +9548,7 @@ function getAllCustomerList() {
           const updates = {};
           if (city && city !== existCust.city) updates.city = city;
           if (phone && phone !== existCust.phone) updates.phone = phone;
+          if (gstin && gstin !== (existCust.gstin || '')) updates.gstin = gstin;
 
           if (Object.keys(updates).length > 0) {
             Object.assign(existCust, updates);
@@ -9595,6 +9624,7 @@ function getAllCustomerList() {
         customer: cust,
         city: city,
         phone: phone,
+        gstin: gstin,
         tier: currentOrderTier,
         rateCard: cardUsed,
         delivered: isDelivered,
@@ -9734,8 +9764,38 @@ function getAllCustomerList() {
         id:    rec.id || null,
         name:  rec.name || clean,
         phone: rec.phone || lastOrder.phone || '',
-        city:  rec.city  || lastOrder.city  || ''
+        city:  rec.city  || lastOrder.city  || '',
+        gstin: rec.gstin || lastOrder.gstin || ''
       };
+    }
+
+    /* GSTIN: 2-digit state code, the buyer's PAN, entity number, Z, and a
+       check character. The check character catches most single typos. */
+    const GST_STATES = { '01':'Jammu & Kashmir','02':'Himachal Pradesh','03':'Punjab','04':'Chandigarh','05':'Uttarakhand','06':'Haryana','07':'Delhi','08':'Rajasthan','09':'Uttar Pradesh','10':'Bihar','11':'Sikkim','12':'Arunachal Pradesh','13':'Nagaland','14':'Manipur','15':'Mizoram','16':'Tripura','17':'Meghalaya','18':'Assam','19':'West Bengal','20':'Jharkhand','21':'Odisha','22':'Chhattisgarh','23':'Madhya Pradesh','24':'Gujarat','26':'Dadra & Nagar Haveli and Daman & Diu','27':'Maharashtra','29':'Karnataka','30':'Goa','31':'Lakshadweep','32':'Kerala','33':'Tamil Nadu','34':'Puducherry','35':'Andaman & Nicobar','36':'Telangana','37':'Andhra Pradesh','38':'Ladakh' };
+    function gstinCheck(g) {
+      g = String(g || '').toUpperCase().trim();
+      if (g.length !== 15) return { valid: false, msg: 'it must be exactly 15 characters (now ' + g.length + ').' };
+      if (!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]Z[0-9A-Z]$/.test(g)) return { valid: false, msg: 'the pattern is wrong. It looks like 27ABCDE1234F1Z5: state code, PAN, a digit, Z, check character.' };
+      const st = g.slice(0, 2);
+      if (!GST_STATES[st]) return { valid: false, msg: 'the first two digits (' + st + ') are not a state code.' };
+      const cs = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+      let sum = 0;
+      for (let i = 0; i < 14; i++) { const p = cs.indexOf(g[i]) * (i % 2 ? 2 : 1); sum += Math.floor(p / 36) + (p % 36); }
+      const chk = cs[(36 - (sum % 36)) % 36];
+      return { valid: true, checksum: chk === g[14], state: st, stateName: GST_STATES[st] };
+    }
+    function gstinHint(el) {
+      const box = el && el.parentElement && el.parentElement.querySelector('.gstin-hint');
+      if (!box) return;
+      const v = el.value;
+      if (!v) { box.classList.add('hidden'); return; }
+      const g = v.length === 15 ? gstinCheck(v) : null;
+      box.classList.remove('hidden');
+      if (!g) { box.className = 'gstin-hint text-[10px] mt-1 text-gray-500'; box.textContent = v.length + ' of 15 characters'; return; }
+      if (!g.valid) { box.className = 'gstin-hint text-[10px] mt-1 text-[#C0392B] font-bold'; box.textContent = 'Not valid: ' + g.msg; return; }
+      if (!g.checksum) { box.className = 'gstin-hint text-[10px] mt-1 text-amber-700 font-bold'; box.textContent = 'Check character does not match: one character is probably mistyped.'; return; }
+      box.className = 'gstin-hint text-[10px] mt-1 font-bold ' + (g.state === '27' ? 'text-emerald-700' : 'text-amber-700');
+      box.textContent = g.state === '27' ? '✓ Valid GSTIN · Maharashtra · PAN ' + v.slice(2, 12) : '⚠ Valid, but ' + g.stateName + ': a bill outside Maharashtra needs IGST.';
     }
 
     function hasGoogleReview(name) {
@@ -9879,6 +9939,13 @@ function getAllCustomerList() {
               <input id="edit-cust-city" type="text" value="${jsAttr(c.city || '')}"
                      class="w-full p-2.5 text-sm rounded-xl border border-gray-300 focus:outline-[#C0392B]" />
             </div>
+            <div>
+              <label class="text-[10px] font-bold text-gray-500 uppercase tracking-wider block mb-1">GST No. (GSTIN) <span class="normal-case font-normal text-gray-400">— only for a GST-registered buyer</span></label>
+              <input id="edit-cust-gstin" type="text" value="${jsAttr(c.gstin || '')}" maxlength="15" autocapitalize="characters" autocomplete="off" spellcheck="false"
+                     oninput="this.value=this.value.toUpperCase().replace(/[^0-9A-Z]/g,''); gstinHint(this)" placeholder="e.g. 27ABCDE1234F1Z5"
+                     class="w-full p-2.5 text-sm font-mono rounded-xl border border-gray-300 focus:outline-[#C0392B]" />
+              <p class="gstin-hint text-[10px] mt-1 hidden"></p>
+            </div>
           </div>
 
           <p id="edit-cust-error" class="hidden text-xs font-bold text-[#C0392B] bg-rose-50 border border-rose-200 rounded-xl p-2.5"></p>
@@ -9920,8 +9987,14 @@ function getAllCustomerList() {
       const name  = nameEl.value.trim();
       const phone = phoneEl.value.trim();
       const city  = cityEl.value.trim();
+      const gstin = ((document.getElementById('edit-cust-gstin') || {}).value || '').toUpperCase().replace(/[^0-9A-Z]/g, '');
 
       if (!name) { editCustError('A buyer needs a name.'); return; }
+      if (gstin) {
+        const g = gstinCheck(gstin);
+        if (!g.valid) { editCustError('GST number: ' + g.msg); return; }
+        if (!g.checksum && !confirm('GST number ' + gstin + ': the last character does not match the rest, so one character is probably mistyped.\n\nSave it anyway?')) return;
+      }
 
       /* A number that cannot receive a WhatsApp message is worse than a blank
          one, because nothing tells you it is broken until a message fails. */
@@ -9951,10 +10024,10 @@ function getAllCustomerList() {
 
       let cust = findCustomerByName(originalName);
       if (!cust) {
-        cust = { id: 'cust-' + Date.now().toString(), name: name, phone: phone, city: city };
+        cust = { id: 'cust-' + Date.now().toString(), name: name, phone: phone, city: city, gstin: gstin };
         customers.push(cust);
       } else {
-        cust.name = name; cust.phone = phone; cust.city = city;
+        cust.name = name; cust.phone = phone; cust.city = city; cust.gstin = gstin;
       }
 
       /* Move the history across before anything else, so a failure halfway
@@ -9973,7 +10046,7 @@ function getAllCustomerList() {
 
       /* outbox: queued even with no connection */ {
         try {
-          await cloudWrite('customers', cust.id, 'merge', { name: name, phone: phone, city: city });
+          await cloudWrite('customers', cust.id, 'merge', { name: name, phone: phone, city: city, gstin: gstin });
           for (const l of moved) {
             await cloudWrite('logs', l.id, 'merge', { customer: name });
           }
